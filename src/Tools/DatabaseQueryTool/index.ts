@@ -47,8 +47,18 @@ export class DatabaseQueryTool implements Tool {
         };
     }
 
-    public validateInput({ query }: { query?: unknown }): boolean {
-        return typeof query === 'string' && query.trim().length > 0;
+    public explainInvalidInput({
+        query,
+    }: {
+        query?: unknown;
+    }): string | undefined {
+        return typeof query === 'string' && query.trim().length > 0
+            ? undefined
+            : 'query must be a string that is not empty';
+    }
+
+    public validateInput(args: { query?: unknown }): boolean {
+        return !this.explainInvalidInput(args);
     }
 
     public getCapabilities(): string[] {

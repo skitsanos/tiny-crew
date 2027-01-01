@@ -15,6 +15,11 @@ interface FileWriteArgs {
     overwrite?: boolean;
 }
 
+const invalidRequest = (filename: string, reason?: string) =>
+    new Error(
+        `Invalid file path or content: ${filename}${reason ? ` (${reason})` : ''}`,
+    );
+
 /** Whether there is something at this path, without following links */
 async function pathExists(path: string): Promise<boolean> {
     return lstat(path).then(
@@ -28,7 +33,7 @@ async function pathExists(path: string): Promise<boolean> {
  */
 export class FileWriteTool implements Tool {
     public readonly name = 'FileWrite';
-    public readonly description =
+    public readonly description: string =
         'Write content to a file on the local filesystem with path validation';
     private readonly basePath: string;
     private readonly logger: Logger;
@@ -52,6 +57,8 @@ export class FileWriteTool implements Tool {
             '.html',
             '.css',
         ];
+        this.description += `. ${this.describeAllowedExtensions()}`;
+        this.schema.description = this.description;
         this.logger = options.logger || new Logger('FileWriteTool');
     }
 
@@ -80,10 +87,15 @@ export class FileWriteTool implements Tool {
         },
     };
 
+    private describeAllowedExtensions(): string {
+        return `Allowed file types: ${this.allowedExtensions.join(', ') || 'none'}`;
+    }
+
     /**
-     * Validates the file path for security
+     * Why a file may not be written, or undefined if it may. The model is told,
+     * so this does not reveal where the base path is.
      */
-    private validateFilePath(filePath: string): boolean {
+    private explainInvalidPath(filePath: string): string | undefined {
         const absolutePath = resolve(this.basePath, filePath);
 
         // Ensure the resolved path stays within the configured base path
@@ -96,20 +108,19 @@ export class FileWriteTool implements Tool {
             normalizedRelative.split('/').some((segment) => segment === '..');
 
         if (escapesBase) {
-            this.logger.warn(
-                `Attempt to write outside of base path: ${absolutePath}`,
-            );
-            return false;
+            return `${filePath} is not inside the base directory. Use a relative path without ".."`;
         }
 
         // Check file extension is allowed
         const ext = extname(absolutePath).toLowerCase();
         if (!this.allowedExtensions.includes(ext)) {
-            this.logger.warn(`File extension not allowed: ${ext}`);
-            return false;
+            const problem = ext
+                ? 'has a file type that is not allowed'
+                : 'has no file type';
+            return `${filePath} ${problem}. ${this.describeAllowedExtensions()}`;
         }
 
-        return true;
+        return undefined;
     }
 
     /**
@@ -133,11 +144,11 @@ export class FileWriteTool implements Tool {
     }
 
     /**
-     * Validates all input arguments
+     * Says why validateInput() rejects arguments
      */
-    public validateInput(
+    public explainInvalidInput(
         rawArgs: FileWriteArgs | Record<string, any>,
-    ): boolean {
+    ): string | undefined {
         // Check for undefined/null content BEFORE normalizing (normalizeArgs converts them to empty string)
         if (rawArgs && typeof rawArgs === 'object') {
             const candidate = rawArgs as Record<string, unknown>;
@@ -145,21 +156,25 @@ export class FileWriteTool implements Tool {
                 candidate.content ?? candidate.text ?? candidate.data;
 
             if (contentCandidate === undefined || contentCandidate === null) {
-                this.logger.warn(
-                    'Content is required (use empty string to clear file)',
-                );
-                return false;
+                return 'The content is missing. Use an empty string to clear the file';
             }
         }
 
-        const args = this.normalizeArgs(rawArgs);
+        const { filename } = this.normalizeArgs(rawArgs);
+        return filename
+            ? this.explainInvalidPath(filename)
+            : 'The filename is missing';
+    }
 
-        if (!args.filename) {
-            this.logger.warn('Invalid filename provided');
-            return false;
-        }
-
-        return this.validateFilePath(args.filename);
+    /**
+     * Validates all input arguments
+     */
+    public validateInput(
+        rawArgs: FileWriteArgs | Record<string, any>,
+    ): boolean {
+        const reason = this.explainInvalidInput(rawArgs);
+        if (reason) this.logger.warn(reason);
+        return !reason;
     }
 
     /**
@@ -176,12 +191,13 @@ export class FileWriteTool implements Tool {
         rawArgs: FileWriteArgs | Record<string, any>,
         context?: ToolContext,
     ): Promise<string> {
-        const { filename, content, overwrite } = this.normalizeArgs(rawArgs);
+        const args = this.normalizeArgs(rawArgs);
+        const { filename, content, overwrite } = args;
 
         this.logger.debug(`Writing to file: ${filename}, ${this.basePath}`);
 
-        if (!this.validateInput({ filename, content, overwrite })) {
-            throw new Error(`Invalid file path or content: ${filename}`);
+        if (!this.validateInput(args)) {
+            throw invalidRequest(filename, this.explainInvalidInput(args));
         }
 
         const absolutePath = resolve(this.basePath, filename);
@@ -189,7 +205,10 @@ export class FileWriteTool implements Tool {
             this.logger.warn(
                 `Attempt to write outside of base path via a link: ${absolutePath}`,
             );
-            throw new Error(`Invalid file path or content: ${filename}`);
+            throw invalidRequest(
+                filename,
+                'A link on this path leads outside the base directory',
+            );
         }
 
         // Nobody expects the file any longer after a time-out

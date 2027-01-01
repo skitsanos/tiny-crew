@@ -129,14 +129,21 @@ export class TextPromptTool implements Tool {
     }
 
     /**
+     * Says why validateInput() rejects arguments
+     */
+    public explainInvalidInput({ text }: TextPromptArgs): string | undefined {
+        return text && typeof text === 'string'
+            ? undefined
+            : 'text must be a string that is not empty';
+    }
+
+    /**
      * Validates the input arguments
      */
     public validateInput(args: TextPromptArgs): boolean {
-        if (!args.text || typeof args.text !== 'string') {
-            this.logger.warn('Invalid text input provided');
-            return false;
-        }
-        return true;
+        const reason = this.explainInvalidInput(args);
+        if (reason) this.logger.warn(reason);
+        return !reason;
     }
 
     /**
@@ -183,7 +190,10 @@ export class TextPromptTool implements Tool {
         context?: ToolContext,
     ): Promise<string> {
         if (!this.validateInput(args)) {
-            throw new Error(`Invalid arguments for ${this.name}`);
+            const reason = this.explainInvalidInput(args);
+            throw new Error(
+                `Invalid arguments for ${this.name}${reason ? `: ${reason}` : ''}`,
+            );
         }
 
         try {
