@@ -25,6 +25,8 @@ Multi-model routing lets you optimize for both cost and quality.
 | `translation` | Text translation tasks | `gpt-6-luna` |
 | `planning` | Task planning | `gpt-6.2-sol` |
 
+[Choosing a Model](./getting-started.md#choosing-a-model) compares the GPT-6 models. Agents and crews send their `temperature` and `reasoningEffort` to every model they are routed to, so only set values that all of those models support. Conversation summaries are the exception: they use the model's defaults.
+
 ## Configuration Methods
 
 ### 1. Environment Variables (Simplest)

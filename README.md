@@ -33,6 +33,8 @@ OPENAI_API_KEY=your_api_key_here
 DEFAULT_MODEL=gpt-6-luna
 ```
 
+`gpt-6-luna` is also the default when no model is set. See [Choosing a Model](./docs/getting-started.md#choosing-a-model) for the alternatives.
+
 ### Basic Example
 
 ```typescript
@@ -123,6 +125,8 @@ bun run lint        # check both without changing files
 bun run typecheck
 bun test
 ```
+
+GitHub Actions runs the same checks on every pull request.
 
 ## License
 

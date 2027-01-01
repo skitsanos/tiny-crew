@@ -98,10 +98,10 @@ Extensions that allow agents to interact with external services, files, and APIs
 interface AgentConfig {
     name: string;                    // Agent name
     goal: string;                    // Agent's purpose
-    model?: string;                  // LLM model (default: the crew's, or DEFAULT_MODEL)
-    temperature?: number;            // Response randomness, rejected by reasoning models
-    maxTokens?: number;              // Max response tokens
-    reasoningEffort?: ReasoningEffort; // 'none' to 'xhigh', depending on the model
+    model?: string;                  // LLM model (default: the crew's, DEFAULT_MODEL, or gpt-6-luna)
+    temperature?: number;            // Response randomness, not supported by every model
+    maxTokens?: number;              // Max response tokens, including reasoning
+    reasoningEffort?: ReasoningEffort; // 'none' to 'xhigh', depends on the model
     maxHistoryMessages?: number;     // History limit (default: 50)
     autoManageHistory?: boolean;     // Auto-manage in chat() (default: true)
     enableSummarization?: boolean;   // Enable auto-summarization (default: false)
@@ -117,6 +117,8 @@ interface AgentConfig {
     };
 }
 ```
+
+[Choosing a Model](./getting-started.md#choosing-a-model) lists which models support `temperature` and `reasoningEffort`.
 
 ## Crew API Reference
 
@@ -266,7 +268,7 @@ expect(stats.totalCalls).toBe(1);
 1. Create a feature branch
 2. Make changes with tests
 3. Run `bun run format`, `bun run lint`, `bun run typecheck`, and `bun test`
-4. Submit a pull request
+4. Submit a pull request. GitHub Actions runs the same checks on it
 
 ## License
 

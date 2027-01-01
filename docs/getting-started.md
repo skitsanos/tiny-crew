@@ -38,6 +38,36 @@ LOG_DUAL_OUTPUT=false
 LOG_JSON_STREAM=stdout
 ```
 
+### Choosing a Model
+
+Agents and crews use the `model` from their configuration, then `DEFAULT_MODEL`. When neither is set, they use `gpt-6-luna`.
+
+| Model | Good for | `reasoningEffort` starts at | `temperature` |
+|-------|----------|-----------------------------|---------------|
+| `gpt-6-luna` | Focused, high-volume tasks at the lowest price | `none` | Only with `reasoningEffort: 'none'` |
+| `gpt-6.1-terra` | Fast visual reasoning and natural writing | `none` | Only with `reasoningEffort: 'none'` |
+| `gpt-6.2-sol` | Everyday work that needs more capability | `low` | Not supported |
+| `gpt-6.3-astra` | The hardest projects | `low` | Not supported |
+
+See OpenAI's [model overview](https://developers.openai.com/api/docs/models) for current models and prices. To use different models for different steps, see [Multi-Model Routing](./multi-model-routing.md).
+
+GPT-6 models reason before they answer. `reasoningEffort` sets how much:
+
+```typescript
+const analyst = new Agent({
+    name: 'Analyst',
+    goal: 'Find risks in contracts',
+    model: 'gpt-6.2-sol',
+    reasoningEffort: 'high'
+}, openai);
+```
+
+- Lower effort is faster and cheaper. Without the option, the model uses its own default.
+- `maxTokens` includes the tokens spent on reasoning, so a low limit can cut off the answer.
+- A `temperature` or effort that the model does not support makes the request fail with HTTP 400.
+
+> **Moving from `gpt-4o` or `gpt-4o-mini`:** OpenAI [shuts both down](https://developers.openai.com/api/docs/deprecations) on January 14, 2027. Replace them in your code and in `DEFAULT_MODEL` and the `MODEL_*` variables, and remove `temperature` where the new model does not support it.
+
 ### Logging Configuration
 
 TinyCrew ships with a flexible logger built on Bun's runtime. By default it prints colorized text logs, but you can mirror structured JSON alongside them for ingestion into log pipelines:
@@ -136,6 +166,8 @@ The project uses the type checker, linter, and formatter built into Bun, which n
 | `bun run lint` | Check lint rules and formatting without changing files |
 | `bun run format` | Fix lint problems and format with `bun fmt` |
 | `bun test` | Run the tests |
+
+GitHub Actions runs the type check, the lint check, and the tests on every pull request and every push to `main`. It uses the Bun version set in `.github/workflows/ci.yml` and installs from `bun.lock`, so commit the lockfile when you change dependencies.
 
 ## Project Structure
 

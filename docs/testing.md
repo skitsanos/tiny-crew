@@ -374,6 +374,8 @@ bun test --coverage
 RUN_LIVE_TESTS=1 bun test
 ```
 
+The live tests use `DEFAULT_MODEL`, or `gpt-6-luna` when it is not set. GitHub Actions runs `bun test` on every pull request without an API key, so the live tests are skipped there.
+
 ## See Also
 
 - [Getting Started](./getting-started.md) - Setup and configuration
