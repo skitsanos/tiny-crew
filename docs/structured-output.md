@@ -24,24 +24,58 @@ const PersonSchema = z.object({
     occupation: z.string().describe('Person\'s job or profession')
 });
 
-// Create agent with responseSchema
+const agent = new Agent({
+    name: 'PersonExtractor',
+    goal: 'Extract person information from text'
+}, new OpenAI());
+
+const person = await agent.performStructuredTask(
+    'John Smith is a 45-year-old software architect.',
+    { name: 'person_data', schema: PersonSchema }
+);
+
+console.log(person.name, person.age); // John Smith 45
+```
+
+`person` has the type that the schema describes. After the schema you can pass the same arguments as to `performTask()`: context, history and [options](./running-tasks.md).
+
+### Agents That Always Answer with JSON
+
+Set `responseSchema` to use a schema for everything an agent does: `performTask()`, `chat()`, streaming, and its tasks in a crew. These return the JSON as text:
+
+```typescript
 const extractor = new Agent({
     name: 'PersonExtractor',
     goal: 'Extract person information from text',
-    responseSchema: {
-        schema: PersonSchema,
-        name: 'person_data'
-    }
+    responseSchema: { name: 'person_data', schema: PersonSchema }
 }, new OpenAI());
 
-// Get structured response
 const result = await extractor.performTask(
     'John Smith is a 45-year-old software architect.'
 );
 
-const person = JSON.parse(result);
-// { name: 'John Smith', age: 45, occupation: 'software architect' }
+const person = PersonSchema.parse(JSON.parse(result));
 ```
+
+### Answers That Do Not Match
+
+The API makes the model keep to the structure of your schema. TinyCrew also checks each answer against the whole schema, including rules that the API does not know, such as `.refine()`. If it does not match, the task fails:
+
+```typescript
+import { StructuredOutputError } from 'tiny-crew';
+
+try {
+    await agent.performStructuredTask('...', { name: 'person_data', schema: PersonSchema });
+} catch (error) {
+    if (error instanceof StructuredOutputError) {
+        console.error(error.message); // What is wrong
+        console.error(error.text);    // The model's answer
+        console.error(error.cause);   // Zod's error, or the one from JSON.parse()
+    }
+}
+```
+
+Tasks also fail when the model refuses to answer or when the answer is cut short, so you never get half a JSON document. When you stream, the text has already arrived by the time it is checked.
 
 ## Schema Patterns
 
@@ -151,23 +185,6 @@ const ReviewSchema = z.object({
     category: z.enum(['product', 'service', 'delivery', 'support']),
     recommendation: z.enum(['yes', 'no', 'maybe'])
 });
-```
-
-### 4. Validate After Parsing
-
-`performTask()` rejects when the model refuses to answer or when the answer is cut short, so you do not get half a JSON document. The result is still a string that TinyCrew does not check, so validate what you parse:
-
-```typescript
-const result = await agent.performTask('Extract the data: ...');
-const parsed = JSON.parse(result);
-
-const validation = MySchema.safeParse(parsed);
-if (!validation.success) {
-    console.error('Validation failed:', validation.error);
-    // Handle error
-}
-
-const data = validation.data; // Type-safe data
 ```
 
 ## Configuration

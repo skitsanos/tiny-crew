@@ -2,6 +2,8 @@
  * Core type definitions for the TinyCrew framework
  */
 
+import type { ZodType } from 'zod';
+
 // Task-related interfaces
 export interface TaskResult {
     agent: string;
@@ -93,6 +95,13 @@ export interface Task {
 export type ReasoningEffort =
     'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
 
+/** What an answer has to look like, as a Zod schema */
+export interface ResponseSchema<T = unknown> {
+    schema: ZodType<T>;
+    /** Name of the schema for the API: letters, digits, `_` and `-` */
+    name: string;
+}
+
 /** Options for a single piece of work, such as one task */
 export interface RunOptions {
     /**
@@ -144,9 +153,8 @@ export interface AgentConfig {
     /** Preferred model for task execution (overrides ModelRouter for this agent) */
     preferredModel?: string;
     /**
-     * Zod schema for structured output. When provided, the agent will use
-     * OpenAI's Structured Outputs feature to ensure responses match the schema.
-     * Use with zodTextFormat from 'openai/helpers/zod'.
+     * Zod schema for structured output. The agent's answers are JSON that
+     * matches it; a task fails with a `StructuredOutputError` otherwise.
      */
     responseSchema?: {
         schema: any; // Zod schema

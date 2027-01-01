@@ -276,22 +276,21 @@ const PersonSchema = z.object({
 });
 
 describe('Structured Output', () => {
-    it('returns valid schema-compliant JSON', async () => {
+    it('returns data that matches the schema', async () => {
         const mockData = { name: 'Jane', age: 28, occupation: 'Designer' };
         const { client } = createMockJsonClient([mockData]);
 
         const agent = new Agent({
             name: 'Extractor',
-            goal: 'Extract person data',
-            responseSchema: { schema: PersonSchema, name: 'person' }
+            goal: 'Extract person data'
         }, client);
 
-        const result = await agent.performTask('Extract: Jane is a 28-year-old designer');
-        const parsed = JSON.parse(result);
-        const validation = PersonSchema.safeParse(parsed);
+        const person = await agent.performStructuredTask(
+            'Extract: Jane is a 28-year-old designer',
+            { schema: PersonSchema, name: 'person' }
+        );
 
-        expect(validation.success).toBe(true);
-        expect(parsed.name).toBe('Jane');
+        expect(person).toEqual(mockData);
     });
 });
 ```

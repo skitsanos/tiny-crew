@@ -38,6 +38,7 @@ import {
     type LlmConfig,
     type MessageHandler,
     type ModelPurpose,
+    type ResponseSchema,
     type RunOptions,
     type StreamChunk,
     type Task,
@@ -54,6 +55,7 @@ import { ConversationManager } from './conversationManager';
 import type { MessageBus, SendMessageOptions } from './MessageBus';
 import { AgentMessaging } from './messaging';
 import { accumulateStreamEvent, createStreamState } from './streaming';
+import { parseStructuredAnswer } from './structuredOutput';
 import {
     buildToolDefinitions,
     buildToolInstruction,
@@ -79,12 +81,16 @@ interface Turn {
 /** How a task is run, as opposed to what it is about */
 interface RunMode extends RunOptions {
     streaming: boolean;
+    /** Used instead of the agent's own schema */
+    responseSchema?: ResponseSchema;
 }
 
 interface TaskOutput {
     text: string;
     responseId?: string;
     toolsUsed: string[];
+    /** The parsed answer, if there is a response schema */
+    data?: unknown;
 }
 
 /** Pass a generator through, showing each item to an observer first */
@@ -104,6 +110,13 @@ async function* observe<T, R>(
         // Lets the source clean up when the consumer stops early
         await source.return(undefined as R);
     }
+}
+
+/** Run a generator to its end, for what it returns */
+async function finish<R>(run: AsyncGenerator<unknown, R, unknown>): Promise<R> {
+    let next = await run.next();
+    while (!next.done) next = await run.next();
+    return next.value;
 }
 
 /**
@@ -127,7 +140,7 @@ export class Agent extends EventEmitter {
     private readonly maxToolRounds: number;
     private readonly maxToolOutputChars: number;
     private readonly toolTimeoutMs: number;
-    private readonly responseSchema?: { schema: any; name: string };
+    private readonly responseSchema?: ResponseSchema;
     private readonly usage = new UsageTracker();
 
     /** Conversation history + summarization (multi-turn chats) */
@@ -688,22 +701,25 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
         conversation: ResponseInputItem[],
         mode: RunMode,
     ): AsyncGenerator<StreamChunk, TaskOutput, unknown> {
+        const { responseSchema = this.responseSchema } = mode;
         const toolsUsed: string[] = [];
         let input = conversation;
         let previousResponseId: string | undefined;
 
         for (let round = 0; ; round++) {
-            const request = this.buildRequest(input, round, previousResponseId);
+            const request = this.buildRequest(
+                input,
+                round,
+                previousResponseId,
+                responseSchema,
+            );
             const turn = mode.streaming
                 ? yield* this.streamTurn(request, mode)
                 : await this.requestTurn(request, mode);
 
             if (turn.toolCalls.length === 0 || round >= this.maxToolRounds) {
                 // Half of a JSON document is no use either
-                if (
-                    turn.incompleteReason &&
-                    (!turn.text || this.responseSchema)
-                ) {
+                if (turn.incompleteReason && (!turn.text || responseSchema)) {
                     throw cutShortError(turn.incompleteReason);
                 }
                 if (!turn.text) {
@@ -713,6 +729,12 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
                     text: turn.text,
                     responseId: turn.responseId,
                     toolsUsed,
+                    data:
+                        responseSchema &&
+                        (await parseStructuredAnswer(
+                            turn.text,
+                            responseSchema,
+                        )),
                 };
             }
 
@@ -729,6 +751,7 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
         input: ResponseInputItem[],
         round: number,
         previousResponseId?: string,
+        responseSchema?: ResponseSchema,
     ): ResponseCreateParamsNonStreaming {
         const request: ResponseCreateParamsNonStreaming = {
             model: this.getModelForPurpose(
@@ -742,11 +765,11 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
             request.previous_response_id = previousResponseId;
         }
 
-        if (this.responseSchema) {
+        if (responseSchema) {
             request.text = {
                 format: zodTextFormat(
-                    this.responseSchema.schema,
-                    this.responseSchema.name,
+                    responseSchema.schema,
+                    responseSchema.name,
                 ),
             };
         }
@@ -1242,13 +1265,49 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
         chatHistory: ConversationMessage[] = [],
         options: RunOptions = {},
     ): Promise<string> {
-        const run = this.runTask(taskDescription, memoryContext, chatHistory, {
-            ...options,
-            streaming: false,
-        });
-        let next = await run.next();
-        while (!next.done) next = await run.next();
-        return next.value.text;
+        const { text } = await finish(
+            this.runTask(taskDescription, memoryContext, chatHistory, {
+                ...options,
+                streaming: false,
+            }),
+        );
+        return text;
+    }
+
+    /**
+     * Perform a task and get the answer as data. It has the type that the
+     * schema describes. Rejects with a StructuredOutputError if the model's
+     * answer does not match.
+     *
+     * @param taskDescription - The task to perform
+     * @param responseSchema - Used for this task instead of the agent's own
+     * @param memoryContext - Pre-built context string from MemoryStore.buildContext()
+     * @param chatHistory - Previous conversation messages
+     * @param options - Lets you cancel the task
+     *
+     * @example
+     * ```typescript
+     * const { city } = await agent.performStructuredTask(
+     *     'Where is the Eiffel Tower?',
+     *     { name: 'place', schema: z.object({ city: z.string() }) },
+     * );
+     * ```
+     */
+    async performStructuredTask<T>(
+        taskDescription: string,
+        responseSchema: ResponseSchema<T>,
+        memoryContext: string = '',
+        chatHistory: ConversationMessage[] = [],
+        options: RunOptions = {},
+    ): Promise<T> {
+        const { data } = await finish(
+            this.runTask(taskDescription, memoryContext, chatHistory, {
+                ...options,
+                streaming: false,
+                responseSchema,
+            }),
+        );
+        return data as T;
     }
 
     /**

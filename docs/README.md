@@ -66,6 +66,7 @@ Extensions that allow agents to interact with external services, files, and APIs
 | `chat(message, context?, options?)` | Send a message and get a response with auto-history |
 | `chatStream(message, context?, onChunk?, options?)` | Stream a response with auto-history |
 | `performTask(description, context?, history?, options?)` | Execute a task |
+| `performStructuredTask(description, schema, context?, history?, options?)` | Execute a task and get [typed data](./structured-output.md) |
 | `performTaskStream(description, context?, history?, options?)` | Stream a task response |
 | `reflect(taskId, options?)` | Let the agent review how it did a completed task |
 | `getHistory()` | Get conversation history |
@@ -119,7 +120,7 @@ interface AgentConfig {
     toolTimeoutMs?: number;          // Time limit for each tool call (default: none)
     preferredModel?: string;         // Override model for this agent
     responseSchema?: {               // Structured output with Zod schema
-        schema: ZodSchema;           // Zod schema for response validation
+        schema: ZodType;             // Every answer has to match it
         name: string;                // Schema name for the API
     };
 }
@@ -168,6 +169,7 @@ for (const outcome of await crew.executeAllTasks()) {
 A task also fails when:
 - **The model refuses to answer.** The error is a `RefusalError`, with the model's explanation in `refusal`.
 - **The answer is cut short and useless**, because it has no text or should have matched a `responseSchema`. This usually means that `maxTokens` is too low.
+- **The answer does not match the agent's `responseSchema`.** The error is a [`StructuredOutputError`](./structured-output.md#answers-that-do-not-match).
 
 Other answers that are cut short are returned, and a warning is logged. The same rules apply to `achieveCrewGoal()` and `provideFinalResponse()`, which reject instead.
 
