@@ -1,0 +1,38 @@
+name: CI
+
+on:
+    pull_request:
+    push:
+        branches: [main]
+
+permissions:
+    contents: read
+
+# A new push to a pull request replaces its running check, pushes to main all run
+concurrency:
+    group: ci-${{ github.event.pull_request.number || github.run_id }}
+    cancel-in-progress: true
+
+jobs:
+    check:
+        runs-on: ubuntu-latest
+        timeout-minutes: 10
+        steps:
+            - uses: actions/checkout@v7
+
+            - uses: oven-sh/setup-bun@v2
+              with:
+                  # The scripts need `bun check`, `bun lint` and `bun fmt` from 1.5
+                  bun-version: 1.5.0
+
+            - name: Install dependencies
+              run: bun install --frozen-lockfile
+
+            - name: Type check
+              run: bun run typecheck
+
+            - name: Lint and format
+              run: bun run lint
+
+            - name: Test
+              run: bun test
