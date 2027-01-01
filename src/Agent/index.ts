@@ -11,7 +11,12 @@ import type {
 } from 'openai/resources/responses/responses';
 
 import type { ModelRouter } from '../ModelRouter';
-import { abortable, abortableItems, withTimeLimit } from '../utils/abort';
+import {
+    abortable,
+    abortableItems,
+    followSignal,
+    withTimeLimit,
+} from '../utils/abort';
 import { toError } from '../utils/errors';
 import { FALLBACK_MODEL } from '../utils/fallbackModel';
 import Logger from '../utils/logger';
@@ -51,6 +56,7 @@ import {
     buildToolInstruction,
     type ExtractedToolCall,
     extractToolCalls,
+    groupToolCalls,
     limitToolOutput,
     parseToolArguments,
 } from './toolCalling';
@@ -806,12 +812,23 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
         };
     }
 
-    /** Run tool calls in order, returning the items that report their outputs */
+    /** Run tool calls, returning the items that report their outputs in order */
     private async *runToolCalls(
         toolCalls: ExtractedToolCall[],
         signal?: AbortSignal,
     ): AsyncGenerator<StreamChunk, ResponseInputItem[], unknown> {
         const outputs: ResponseInputItem[] = [];
+        for (const group of groupToolCalls(toolCalls, this.tools)) {
+            outputs.push(...(yield* this.runToolGroup(group, signal)));
+        }
+        return outputs;
+    }
+
+    /** Run tool calls at the same time, yielding each output when it is there */
+    private async *runToolGroup(
+        toolCalls: ExtractedToolCall[],
+        signal?: AbortSignal,
+    ): AsyncGenerator<StreamChunk, ResponseInputItem[], unknown> {
         for (const call of toolCalls) {
             yield {
                 type: 'tool_call_start',
@@ -819,26 +836,47 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
                 toolCallId: call.call_id,
                 isComplete: false,
             };
-
-            const output = limitToolOutput(
-                await this.runToolCall(call, signal),
-                this.maxToolOutputChars,
-            );
-            outputs.push({
-                type: 'function_call_output',
-                call_id: call.call_id,
-                output,
-            });
-
-            yield {
-                type: 'tool_call_end',
-                toolName: call.name,
-                toolCallId: call.call_id,
-                content: output,
-                isComplete: false,
-            };
         }
-        return outputs;
+
+        const { controller, release } = followSignal(signal);
+        try {
+            const outputs: ResponseInputItem[] = [];
+            const running = new Map(
+                toolCalls.map((call, index) => [
+                    index,
+                    this.runToolCall(call, controller.signal).then(
+                        (output) => ({ call, index, output }),
+                    ),
+                ]),
+            );
+            while (running.size > 0) {
+                const finished = await Promise.race(running.values());
+                const { call, index } = finished;
+                running.delete(index);
+                const output = limitToolOutput(
+                    finished.output,
+                    this.maxToolOutputChars,
+                );
+                outputs[index] = {
+                    type: 'function_call_output',
+                    call_id: call.call_id,
+                    output,
+                };
+
+                yield {
+                    type: 'tool_call_end',
+                    toolName: call.name,
+                    toolCallId: call.call_id,
+                    content: output,
+                    isComplete: false,
+                };
+            }
+            return outputs;
+        } finally {
+            release();
+            // The consumer may have stopped reading while tools are running
+            controller.abort(new Error('The stream was closed'));
+        }
     }
 
     /**

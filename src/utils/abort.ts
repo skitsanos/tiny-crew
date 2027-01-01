@@ -61,6 +61,21 @@ export async function* abortableItems<T>(
     }
 }
 
+/** A controller that also aborts along with another signal, until released */
+export function followSignal(parent: AbortSignal | undefined): {
+    controller: AbortController;
+    release: () => void;
+} {
+    parent?.throwIfAborted();
+    const controller = new AbortController();
+    const follow = () => controller.abort(parent?.reason);
+    parent?.addEventListener('abort', follow);
+    return {
+        controller,
+        release: () => parent?.removeEventListener('abort', follow),
+    };
+}
+
 /**
  * Do work with a signal of its own, which aborts along with `parent` or when
  * the time limit is over. Limits that are not positive do not count.
@@ -70,11 +85,7 @@ export async function withTimeLimit<T>(
     work: (signal: AbortSignal) => PromiseLike<T>,
 ): Promise<T> {
     const { parent, ms, error } = limit;
-    parent?.throwIfAborted();
-
-    const controller = new AbortController();
-    const follow = () => controller.abort(parent?.reason);
-    parent?.addEventListener('abort', follow);
+    const { controller, release } = followSignal(parent);
     const timer =
         ms > 0 && ms <= MAX_TIMER_MS
             ? setTimeout(() => controller.abort(error()), ms)
@@ -85,6 +96,6 @@ export async function withTimeLimit<T>(
         );
     } finally {
         clearTimeout(timer);
-        parent?.removeEventListener('abort', follow);
+        release();
     }
 }

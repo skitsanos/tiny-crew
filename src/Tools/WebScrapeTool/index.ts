@@ -31,6 +31,7 @@ export class WebScrapeTool implements Tool {
     public readonly name = 'WebScrape';
     public readonly description =
         'Scrape content from websites with various extraction options';
+    public readonly parallel = true;
     private readonly logger: Logger;
     private readonly allowedDomains: string[] | null;
     private readonly blockedDomains: string[];

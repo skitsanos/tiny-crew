@@ -199,6 +199,12 @@ export interface Tool {
     schema: ToolSchema;
     /** The context is missing when the tool is not called by an agent */
     use: (args: any, context?: ToolContext) => Promise<any>;
+    /**
+     * Whether calls may run at the same time as others. Set this for tools
+     * that only read, or whose calls do not get in each other's way.
+     * Default: false
+     */
+    parallel?: boolean;
     validateInput?: (args: any) => boolean | Promise<boolean>;
     getCapabilities?: () => string[];
     annotateResult?: (result: any) => ToolResultMetadata;

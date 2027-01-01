@@ -69,6 +69,8 @@ interface StreamChunk {
 | `tool_call_end` | Tool execution completed, includes result in `content` |
 | `done` | Stream has completed; the exchange is in the history by now |
 
+Tools can [run at the same time](./custom-tools.md#parallel-calls). Use `toolCallId` to find out which call a `tool_call_end` belongs to.
+
 ## Low-Level Streaming with performTaskStream()
 
 For more control, use `performTaskStream()` directly:

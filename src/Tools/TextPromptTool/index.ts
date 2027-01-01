@@ -74,6 +74,7 @@ export class TextPromptTool implements Tool {
     public readonly name: string;
     public readonly description: string;
     public readonly schema: ToolSchema;
+    public readonly parallel = true;
     private readonly promptTemplate: string;
     private readonly systemPrompt: string;
     private readonly model?: string;

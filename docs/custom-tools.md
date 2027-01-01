@@ -16,6 +16,7 @@ interface Tool {
     // Optional
     validateInput?(args: any): boolean | Promise<boolean>;
     getCapabilities?(): string[];
+    parallel?: boolean;
 }
 ```
 
@@ -95,6 +96,19 @@ export class WeatherTool implements Tool {
     }
 }
 ```
+
+## Parallel Calls
+
+A model can ask for several tool calls at once. They run one after another, in the order it gave, unless the tools have `parallel` set to `true`:
+
+```typescript
+export class WeatherTool implements Tool {
+    public readonly parallel = true;
+    // ...
+}
+```
+
+Set it for tools that only read, or whose calls do not get in each other's way. `WebScrapeTool` and `TextPromptTool` have it set, `FileWriteTool` does not. A tool without it never runs at the same time as another: it waits for the calls before it, and the ones after it wait for it.
 
 ## Cancellation
 
