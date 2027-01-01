@@ -7,7 +7,7 @@
  */
 
 import type Logger from '../utils/logger';
-import type { ConversationMessage } from '../utils/types';
+import type { ConversationMessage, RunOptions } from '../utils/types';
 import { AgentEvent } from '../utils/types';
 import {
     isSummaryMessage,
@@ -33,6 +33,7 @@ export interface ConversationManagerOptions {
         history: ConversationMessage[],
         existingSummary: string,
         keepRecentCount: number,
+        options: RunOptions,
     ) => Promise<SummarizeResult>;
 }
 
@@ -81,8 +82,14 @@ export class ConversationManager {
         );
     }
 
-    /** Append a message, trimming/summarizing if over the limit */
-    async add(message: ConversationMessage): Promise<void> {
+    /**
+     * Append a message, trimming/summarizing if over the limit. Rejects when
+     * that is cancelled; the message is in the history even so.
+     */
+    async add(
+        message: ConversationMessage,
+        options: RunOptions = {},
+    ): Promise<void> {
         this.history.push(message);
         this.opts.emit(AgentEvent.MESSAGE_ADDED, {
             agent: this.opts.agentName,
@@ -91,7 +98,7 @@ export class ConversationManager {
         });
 
         if (this.history.length > this.opts.maxHistoryMessages) {
-            await this.trim();
+            await this.trim(options);
         }
     }
 
@@ -100,7 +107,7 @@ export class ConversationManager {
      * rolling summary. When summarization is enabled and history is large,
      * summarize first.
      */
-    private async trim(): Promise<void> {
+    private async trim(options: RunOptions = {}): Promise<void> {
         const max = this.opts.maxHistoryMessages;
 
         if (
@@ -109,6 +116,7 @@ export class ConversationManager {
         ) {
             await this.summarize(
                 Math.min(DEFAULT_KEEP_RECENT, Math.max(1, Math.floor(max / 2))),
+                options,
             );
         }
 
@@ -146,13 +154,17 @@ export class ConversationManager {
     }
 
     /** Summarize older history, keeping the most recent `keepRecentCount` */
-    async summarize(keepRecentCount = DEFAULT_KEEP_RECENT): Promise<string> {
+    async summarize(
+        keepRecentCount = DEFAULT_KEEP_RECENT,
+        options: RunOptions = {},
+    ): Promise<string> {
         const current = this.history;
         const snapshot = [...current];
         const result = await this.opts.summarize(
             snapshot,
             this.summary,
             keepRecentCount,
+            options,
         );
 
         // Cleared, replaced or summarized by someone else in the meantime

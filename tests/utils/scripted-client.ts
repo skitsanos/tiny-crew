@@ -5,9 +5,11 @@
  * repeats) and the request body is recorded as it would go over the wire.
  */
 
+import type { Tool } from '@tinycrew/utils/types';
 import type OpenAI from 'openai';
 
-type Step = unknown | ((request: any) => unknown);
+type Step =
+    unknown | ((request: any, options?: { signal?: AbortSignal }) => unknown);
 
 export function scriptedClient(script: Step[]): {
     client: OpenAI;
@@ -16,11 +18,16 @@ export function scriptedClient(script: Step[]): {
     const requests: any[] = [];
     const client = {
         responses: {
-            create: async (request: any) => {
+            create: async (
+                request: any,
+                options?: { signal?: AbortSignal },
+            ) => {
                 requests.push(JSON.parse(JSON.stringify(request)));
                 const step =
                     script[Math.min(requests.length - 1, script.length - 1)];
-                return typeof step === 'function' ? step(request) : step;
+                return typeof step === 'function'
+                    ? step(request, options)
+                    : step;
             },
         },
     } as unknown as OpenAI;
@@ -64,6 +71,25 @@ export function toolCallResponse(calls: FakeCall[], id = 'resp_tools') {
         status: 'completed',
         output_text: '',
         output: calls.map(functionCallItem),
+    };
+}
+
+/** A tool without parameters */
+export function makeTool(
+    name: string,
+    use: Tool['use'],
+    extra: Partial<Tool> = {},
+): Tool {
+    return {
+        name,
+        description: `${name} tool`,
+        schema: {
+            name,
+            description: `${name} tool`,
+            parameters: { type: 'object', properties: {}, required: [] },
+        },
+        use,
+        ...extra,
     };
 }
 

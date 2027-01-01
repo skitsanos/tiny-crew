@@ -116,6 +116,7 @@ For detailed use case implementations, see the [Use Cases Guide](./use-cases.md)
 | [Memory System](./memory-system.md) | Shared knowledge between agents |
 | [Multi-Model Routing](./multi-model-routing.md) | Cost optimization with model selection |
 | [Structured Output](./structured-output.md) | Type-safe JSON with Zod schemas |
+| [Cancellation and Token Usage](./running-tasks.md) | Stopping tasks, time limits for tools, and counting tokens |
 | [Custom Tools](./custom-tools.md) | Creating agent tools |
 | [Agent Messaging](./agent-messaging.md) | Agent-to-agent communication |
 | [Advanced Patterns](./advanced-patterns.md) | Personas, protocols, orchestration |

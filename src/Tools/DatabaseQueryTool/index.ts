@@ -1,37 +1,65 @@
-import type { Tool } from '../../utils/types';
+import type { Tool, ToolContext, ToolSchema } from '../../utils/types';
 
-export class Database {
-    async query(_query: string): Promise<any> {
-        return 'No results found';
-    }
+/**
+ * The database that the tool queries: any object with a `query` method, which
+ * runs a query and resolves to its results.
+ */
+export abstract class Database {
+    abstract query(
+        query: string,
+        options?: { signal?: AbortSignal },
+    ): Promise<unknown>;
 }
 
-class DatabaseQueryTool implements Tool {
-    name = 'DatabaseQuery';
-    description = 'Query the database for information';
-    private db: Database;
+/**
+ * Lets a model query a database. The model writes the queries, so connect with
+ * a user that may only do what the model may do.
+ */
+export class DatabaseQueryTool implements Tool {
+    public readonly name = 'DatabaseQuery';
+    public readonly description: string;
+    public readonly schema: ToolSchema;
+    private readonly db: Database;
 
-    schema = {
-        name: 'DatabaseQuery',
-        description: 'Query the database for information',
-        parameters: {
-            type: 'object',
-            properties: {
-                query: {
-                    type: 'string',
-                    description: 'The SQL query to execute on the database',
-                },
-            },
-            required: ['query'],
-        },
-    };
-
-    constructor(db: Database) {
+    constructor(
+        db: Database,
+        options: {
+            /** What the model is told, such as which tables there are */
+            description?: string;
+        } = {},
+    ) {
         this.db = db;
+        this.description =
+            options.description ?? 'Query the database for information';
+        this.schema = {
+            name: this.name,
+            description: this.description,
+            parameters: {
+                type: 'object',
+                properties: {
+                    query: {
+                        type: 'string',
+                        description: 'The SQL query to execute on the database',
+                    },
+                },
+                required: ['query'],
+            },
+        };
     }
 
-    async use({ query }: { query: string }): Promise<any> {
-        return await this.db.query(query);
+    public validateInput({ query }: { query?: unknown }): boolean {
+        return typeof query === 'string' && query.trim().length > 0;
+    }
+
+    public getCapabilities(): string[] {
+        return ['database_query', 'data_retrieval'];
+    }
+
+    public async use(
+        { query }: { query: string },
+        context?: ToolContext,
+    ): Promise<unknown> {
+        return this.db.query(query, { signal: context?.signal });
     }
 }
 

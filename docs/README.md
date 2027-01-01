@@ -12,6 +12,7 @@ Welcome to the TinyCrew documentation. TinyCrew is a TypeScript framework for bu
 | [Multi-Model Routing](./multi-model-routing.md) | Cost optimization with model routing |
 | [Conversation History](./conversation-history.md) | Multi-turn conversations and summarization |
 | [Response Streaming](./streaming.md) | Real-time response streaming |
+| [Cancellation and Token Usage](./running-tasks.md) | Stopping tasks, time limits for tools, and counting tokens |
 | [Agent Messaging](./agent-messaging.md) | Agent-to-agent communication |
 | [Structured Output](./structured-output.md) | Type-safe JSON responses with Zod schemas |
 | [Memory Tools](./memory-tools.md) | Design for agent-managed memory (not implemented) |
@@ -62,18 +63,24 @@ Extensions that allow agents to interact with external services, files, and APIs
 
 | Method | Description |
 |--------|-------------|
-| `chat(message, context?)` | Send a message and get a response with auto-history |
-| `chatStream(message, context?, onChunk?)` | Stream a response with auto-history |
-| `performTask(description, context?, history?)` | Execute a task |
-| `performTaskStream(description, context?, history?)` | Stream a task response |
+| `chat(message, context?, options?)` | Send a message and get a response with auto-history |
+| `chatStream(message, context?, onChunk?, options?)` | Stream a response with auto-history |
+| `performTask(description, context?, history?, options?)` | Execute a task |
+| `performStructuredTask(description, schema, context?, history?, options?)` | Execute a task and get [typed data](./structured-output.md) |
+| `performTaskStream(description, context?, history?, options?)` | Stream a task response |
+| `getTask(taskId)`, `getTasks()` | Get the records of the latest tasks |
+| `reflect(taskId, options?)` | Let the agent review how it did a completed task |
 | `getHistory()` | Get conversation history |
 | `clearHistory()` | Clear conversation history |
-| `summarizeHistory(keepRecentCount?)` | Summarize old messages to reduce context |
+| `summarizeHistory(keepRecentCount?, options?)` | Summarize old messages to reduce context |
 | `getConversationSummary()` | Get the current conversation summary |
 | `estimateHistoryTokens()` | Estimate token count of history |
+| `getUsage()` | Get the [tokens used](./running-tasks.md#token-usage) so far |
 | `connectToMessageBus(bus)` | Connect to message bus |
 | `sendMessage(to, content, options?)` | Send message to another agent |
 | `onMessage(handler)` | Register message handler |
+
+Except for `sendMessage()`, `options` can have a `signal` that [cancels the work](./running-tasks.md), and an `onUsage` function that gets the tokens used by each request.
 
 ### Events
 
@@ -111,9 +118,11 @@ interface AgentConfig {
     capabilities?: string[];         // Agent capabilities
     maxToolRounds?: number;          // Tool call rounds before a final answer (default: 10)
     maxToolOutputChars?: number;     // Longer tool outputs are cut (default: 100000)
+    toolTimeoutMs?: number;          // Time limit for each tool call (default: none)
+    maxTaskRecords?: number;         // Tasks that getTasks() remembers (default: 1000)
     preferredModel?: string;         // Override model for this agent
     responseSchema?: {               // Structured output with Zod schema
-        schema: ZodSchema;           // Zod schema for response validation
+        schema: ZodType;             // Every answer has to match it
         name: string;                // Schema name for the API
     };
 }
@@ -129,11 +138,14 @@ interface AgentConfig {
 |--------|-------------|
 | `addAgent(agent)` | Add an agent to the crew |
 | `addTask(description)` | Add a task to the queue |
-| `assignTask(description)` | Run one task now and return its result; rejects if it fails |
-| `executeAllTasks()` | Execute all tasks sequentially and return their outcomes |
-| `executeTasksInParallel()` | Execute tasks in parallel and return their outcomes |
-| `achieveCrewGoal()` | Generate final summary |
-| `provideFinalResponse(prompt)` | Generate custom final response |
+| `assignTask(description, options?)` | Run one task now and return its result; rejects if it fails |
+| `executeAllTasks(options?)` | Execute all tasks sequentially and return their outcomes |
+| `executeTasksInParallel(options?)` | Execute tasks in parallel and return their outcomes |
+| `achieveCrewGoal(options?)` | Generate final summary |
+| `provideFinalResponse(prompt?, options?)` | Generate custom final response |
+| `getUsage()` | Get the [tokens used](./running-tasks.md#token-usage) so far |
+
+`options` can have a `signal` that [cancels the work](./running-tasks.md#crews), and an `onUsage` function that gets the tokens used by each request.
 
 ### How a Task Finds Its Agent
 
@@ -149,6 +161,7 @@ import { TaskStatus } from 'tiny-crew';
 for (const outcome of await crew.executeAllTasks()) {
     if (outcome.status === TaskStatus.COMPLETED) {
         console.log(`${outcome.agent}: ${outcome.result}`);
+        console.log(`Tokens used: ${outcome.usage.totalTokens}`);
     } else {
         console.error(`${outcome.task} failed:`, outcome.error);
     }
@@ -158,6 +171,7 @@ for (const outcome of await crew.executeAllTasks()) {
 A task also fails when:
 - **The model refuses to answer.** The error is a `RefusalError`, with the model's explanation in `refusal`.
 - **The answer is cut short and useless**, because it has no text or should have matched a `responseSchema`. This usually means that `maxTokens` is too low.
+- **The answer does not match the agent's `responseSchema`.** The error is a [`StructuredOutputError`](./structured-output.md#answers-that-do-not-match).
 
 Other answers that are cut short are returned, and a warning is logged. The same rules apply to `achieveCrewGoal()` and `provideFinalResponse()`, which reject instead.
 

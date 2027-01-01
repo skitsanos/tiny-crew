@@ -118,6 +118,25 @@ function collectEmbeddedToolCalls(
 }
 
 /**
+ * Split a turn's calls into groups that run one after another. The calls in a
+ * group run at the same time; a tool that does not allow that is on its own.
+ */
+export function groupToolCalls(
+    toolCalls: ExtractedToolCall[],
+    tools: Map<string, Tool>,
+): ExtractedToolCall[][] {
+    const groups: ExtractedToolCall[][] = [];
+    let previousIsParallel = false;
+    for (const call of toolCalls) {
+        const isParallel = tools.get(call.name)?.parallel ?? false;
+        if (isParallel && previousIsParallel) groups.at(-1)?.push(call);
+        else groups.push([call]);
+        previousIsParallel = isParallel;
+    }
+    return groups;
+}
+
+/**
  * Cut a tool's output to a length the model can take in, and say so: it may
  * want to ask for less, or for another part.
  */

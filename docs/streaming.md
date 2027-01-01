@@ -69,6 +69,8 @@ interface StreamChunk {
 | `tool_call_end` | Tool execution completed, includes result in `content` |
 | `done` | Stream has completed; the exchange is in the history by now |
 
+Tools can [run at the same time](./custom-tools.md#parallel-calls). Use `toolCallId` to find out which call a `tool_call_end` belongs to.
+
 ## Low-Level Streaming with performTaskStream()
 
 For more control, use `performTaskStream()` directly:
@@ -265,7 +267,7 @@ for await (const chunk of agent.chatStream('What did I just say?')) { /* ... */ 
 console.log(agent.getHistoryLength()); // 4 messages
 ```
 
-If the stream fails or you stop reading it before the `done` chunk, the unanswered message is removed from the history again.
+If the stream fails, you [cancel it](./running-tasks.md) or you stop reading it before the `done` chunk, the unanswered message is removed from the history again.
 
 ## Best Practices
 

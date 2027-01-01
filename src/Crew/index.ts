@@ -24,11 +24,14 @@ import {
     type ConversationMessage,
     type CrewConfig,
     CrewEvent,
+    type RunOptions,
     type TaskError,
     type TaskOutcome,
     type TaskResult,
     TaskStatus,
+    type UsageReport,
 } from '../utils/types';
+import { trackUsage, UsageTracker } from '../utils/usage';
 import {
     type AgentPerformanceRecord,
     buildAgentDescriptions,
@@ -92,6 +95,7 @@ export class Crew extends EventEmitter {
     private readonly stopTracking = new Map<string, () => void>();
     /** Memory writes that have not finished yet */
     private readonly pendingWrites = new Set<Promise<void>>();
+    private readonly usage = new UsageTracker();
 
     /**
      * Create a new Crew instance
@@ -248,6 +252,9 @@ export class Crew extends EventEmitter {
         timestamp,
         metadata,
     }: TaskError): void {
+        // Says nothing about the task or the agent
+        if (metadata?.cancelled) return;
+
         this.logger.warn(`Task failed for agent ${agent}: ${task}`, {
             error: error.message,
         });
@@ -398,6 +405,15 @@ export class Crew extends EventEmitter {
     }
 
     /**
+     * Get the tokens used for the crew's work so far: choosing agents, their
+     * tasks, and final responses. What its agents do apart from that is not
+     * included.
+     */
+    getUsage(): UsageReport {
+        return this.usage.report();
+    }
+
+    /**
      * Load memory from the backend (useful for persistent backends like JSONFileBackend)
      */
     async loadMemory(): Promise<void> {
@@ -474,7 +490,11 @@ export class Crew extends EventEmitter {
     /**
      * Find a suitable agent for a task using heuristics first, then LLM fallback
      */
-    private async findSuitableAgent(task: string): Promise<Agent | undefined> {
+    private async findSuitableAgent(
+        task: string,
+        options: RunOptions,
+    ): Promise<Agent | undefined> {
+        options.signal?.throwIfAborted();
         if (this.agents.size === 0) return undefined;
 
         const taskKeywords = extractTaskKeywords(task);
@@ -528,6 +548,7 @@ export class Crew extends EventEmitter {
                 ...this.generationParams,
             },
             this.logger,
+            options,
         );
         return findAgentByAnswer(agents, answer);
     }
@@ -542,21 +563,30 @@ export class Crew extends EventEmitter {
 
     /**
      * Assign and execute a task using a suitable agent. Rejects when there is
-     * no such agent or when the agent fails.
+     * no such agent, when the agent fails or when the task is cancelled.
      */
-    async assignTask(task: string): Promise<string> {
-        return this.performWith(await this.selectAgent(task), task);
+    async assignTask(task: string, options: RunOptions = {}): Promise<string> {
+        const tracked = trackUsage(options, this.usage);
+        const agent = await this.selectAgent(task, tracked);
+        return this.performWith(agent, task, tracked);
     }
 
-    private async selectAgent(task: string): Promise<Agent> {
-        const agent = await this.findSuitableAgent(task);
+    private async selectAgent(
+        task: string,
+        options: RunOptions,
+    ): Promise<Agent> {
+        const agent = await this.findSuitableAgent(task, options);
         if (!agent) {
             throw new Error(`No suitable agent found for task: ${task}`);
         }
         return agent;
     }
 
-    private async performWith(agent: Agent, task: string): Promise<string> {
+    private async performWith(
+        agent: Agent,
+        task: string,
+        options: RunOptions,
+    ): Promise<string> {
         this.logger.info(`Assigning task to ${agent.getName()}: ${task}`);
         this.emit(CrewEvent.TASK_ASSIGNED, {
             crew: this.id,
@@ -576,6 +606,7 @@ export class Crew extends EventEmitter {
             task,
             memoryContext,
             this.conversation(),
+            options,
         );
 
         this.addResultToHistory(result, agent.getName());
@@ -583,51 +614,68 @@ export class Crew extends EventEmitter {
     }
 
     /** Run a queued task, reporting failure as an outcome instead of throwing */
-    private async executeTask(task: string): Promise<TaskOutcome> {
+    private async executeTask(
+        task: string,
+        options: RunOptions,
+    ): Promise<TaskOutcome> {
+        const usage = new UsageTracker();
+        const tracked = trackUsage(options, this.usage, usage);
         let agent: Agent | undefined;
         try {
-            agent = await this.selectAgent(task);
+            agent = await this.selectAgent(task, tracked);
+            const result = await this.performWith(agent, task, tracked);
             return {
                 task,
                 status: TaskStatus.COMPLETED,
                 agent: agent.getName(),
-                result: await this.performWith(agent, task),
+                result,
+                usage: usage.report(),
             };
         } catch (error) {
-            this.logger.error(`Error executing task "${task}":`, error);
+            if (!options.signal?.aborted) {
+                this.logger.error(`Error executing task "${task}":`, error);
+            }
             return {
                 task,
                 status: TaskStatus.FAILED,
                 agent: agent?.getName(),
                 error: toError(error),
+                usage: usage.report(),
             };
         }
     }
 
     /**
      * Execute all pending tasks in sequence, including tasks that are added
-     * along the way. Failed tasks do not stop the others.
+     * along the way. Failed tasks do not stop the others. Cancelling fails the
+     * running task and leaves the ones after it in the queue.
      *
      * @returns one outcome per task, in the order they ran
      */
-    async executeAllTasks(): Promise<TaskOutcome[]> {
+    async executeAllTasks(options: RunOptions = {}): Promise<TaskOutcome[]> {
         const outcomes: TaskOutcome[] = [];
-        while (this.pendingTasks.length > 0) {
+        while (this.pendingTasks.length > 0 && !options.signal?.aborted) {
             const task = this.pendingTasks.shift() as string;
-            outcomes.push(await this.executeTask(task));
+            outcomes.push(await this.executeTask(task, options));
         }
         return outcomes;
     }
 
     /**
      * Execute the currently pending tasks in parallel. Tasks added while they
-     * run stay queued for the next call.
+     * run stay queued for the next call. Cancelling fails all that are running.
      *
      * @returns one outcome per task, in the order they were added
      */
-    async executeTasksInParallel(): Promise<TaskOutcome[]> {
+    async executeTasksInParallel(
+        options: RunOptions = {},
+    ): Promise<TaskOutcome[]> {
+        if (options.signal?.aborted) return [];
+
         const tasks = this.pendingTasks.splice(0);
-        return Promise.all(tasks.map((task) => this.executeTask(task)));
+        return Promise.all(
+            tasks.map((task) => this.executeTask(task, options)),
+        );
     }
 
     /**
@@ -635,11 +683,12 @@ export class Crew extends EventEmitter {
      */
     async provideFinalResponse(
         instruction: string = "Format your response as a concise answer that addresses the crew's goal",
+        options: RunOptions = {},
     ): Promise<string> {
         try {
             await this.pendingMemoryWrites();
             const finalResponse = await generateFinalResponse(
-                this.synthesisDeps(),
+                this.synthesisDeps(options),
                 this.conversation(),
                 instruction,
             );
@@ -653,7 +702,9 @@ export class Crew extends EventEmitter {
 
             return finalResponse;
         } catch (error) {
-            this.logger.error(`Error in creating answer: ${error}`);
+            if (!options.signal?.aborted) {
+                this.logger.error(`Error in creating answer: ${error}`);
+            }
             throw error;
         }
     }
@@ -661,13 +712,13 @@ export class Crew extends EventEmitter {
     /**
      * Generate a comprehensive summary of all task results
      */
-    async achieveCrewGoal(): Promise<string> {
+    async achieveCrewGoal(options: RunOptions = {}): Promise<string> {
         this.logger.info(`Crew working towards goal: ${this.goal}`);
 
         try {
             await this.pendingMemoryWrites();
             const summary = await generateGoalSummary(
-                this.synthesisDeps(),
+                this.synthesisDeps(options),
                 this.summarizationPrompt,
             );
 
@@ -685,7 +736,9 @@ export class Crew extends EventEmitter {
 
             return summary;
         } catch (error) {
-            this.logger.error(`Error in creating summary: ${error}`);
+            if (!options.signal?.aborted) {
+                this.logger.error(`Error in creating summary: ${error}`);
+            }
 
             this.emit(CrewEvent.GOAL_FAILED, {
                 crew: this.id,
@@ -699,7 +752,7 @@ export class Crew extends EventEmitter {
     }
 
     /** Build the dependency bundle for the synthesis helpers */
-    private synthesisDeps(): SynthesisDeps {
+    private synthesisDeps(options: RunOptions): SynthesisDeps {
         return {
             client: this.client,
             modelRouter: this.modelRouter,
@@ -708,6 +761,7 @@ export class Crew extends EventEmitter {
             goal: this.goal,
             generationParams: this.generationParams,
             logger: this.logger,
+            options: trackUsage(options, this.usage),
         };
     }
 }

@@ -11,11 +11,12 @@ interface Tool {
     name: string;
     description: string;
     schema: ToolSchema;
-    use(args: any): Promise<any>;
+    use(args: any, context?: ToolContext): Promise<any>;
 
     // Optional
     validateInput?(args: any): boolean | Promise<boolean>;
     getCapabilities?(): string[];
+    parallel?: boolean;
 }
 ```
 
@@ -94,6 +95,47 @@ export class WeatherTool implements Tool {
         return ['weather', 'forecast', 'climate'];
     }
 }
+```
+
+## Parallel Calls
+
+A model can ask for several tool calls at once. They run one after another, in the order it gave, unless the tools have `parallel` set to `true`:
+
+```typescript
+export class WeatherTool implements Tool {
+    public readonly parallel = true;
+    // ...
+}
+```
+
+Set it for tools that only read, or whose calls do not get in each other's way. `WebScrapeTool` and `TextPromptTool` have it set, `FileWriteTool` does not. A tool without it never runs at the same time as another: it waits for the calls before it, and the ones after it wait for it.
+
+## Cancellation
+
+Agents pass a `context` with a `signal` to `use()`. It aborts when the [task is cancelled or the tool takes too long](./running-tasks.md). The agent stops waiting at that moment, but your code keeps running unless it uses the signal. Most APIs accept one:
+
+```typescript
+public async use(args: { url: string }, context?: ToolContext): Promise<any> {
+    const response = await fetch(args.url, { signal: context?.signal });
+    const data = await response.json();
+
+    // Before anything that cannot be undone
+    context?.signal.throwIfAborted();
+    return this.save(data);
+}
+```
+
+There is no context when you call a tool yourself without one.
+
+## Token Usage
+
+If your tool calls a model, report the tokens, so that they are part of the [agent's usage](./running-tasks.md#token-usage):
+
+```typescript
+import { usageOf } from 'tiny-crew';
+
+const response = await openai.responses.create({ model, input });
+context?.reportUsage?.(model, usageOf(response));
 ```
 
 ## Tool Schema Requirements
@@ -200,6 +242,26 @@ await translator.use({ text: 'Good morning', target_lang: 'Greek' });
 ```
 
 `{text}` is the input. Every other placeholder becomes an option the agent can set, with an optional default after `|`.
+
+### DatabaseQueryTool
+
+Let an agent query your database. Any object with a `query` method will do:
+
+```typescript
+import { Database } from 'bun:sqlite';
+import { DatabaseQueryTool } from 'tiny-crew/Tools/DatabaseQueryTool';
+
+const shop = new Database('shop.sqlite', { readonly: true });
+
+const queryShop = new DatabaseQueryTool(
+    { query: async (sql) => shop.query(sql).all() },
+    { description: 'Query the shop database (SQLite). Tables: products(name, price), orders(id, product, date)' }
+);
+```
+
+Describe the tables and the kind of database, because the model knows nothing else about it. If a query fails, the model sees the error and can correct the query.
+
+> **Warning:** The model writes the queries. Use a connection that can only read, and only the data that the agent's users may see.
 
 ## Tool Security Best Practices
 

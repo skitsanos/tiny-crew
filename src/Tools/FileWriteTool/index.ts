@@ -2,7 +2,12 @@ import { lstat, mkdir, realpath, writeFile } from 'node:fs/promises';
 import { dirname, extname, relative, resolve, sep } from 'node:path';
 
 import Logger from '../../utils/logger';
-import type { Tool, ToolResultMetadata, ToolSchema } from '../../utils/types';
+import type {
+    Tool,
+    ToolContext,
+    ToolResultMetadata,
+    ToolSchema,
+} from '../../utils/types';
 
 interface FileWriteArgs {
     filename: string;
@@ -169,6 +174,7 @@ export class FileWriteTool implements Tool {
      */
     public async use(
         rawArgs: FileWriteArgs | Record<string, any>,
+        context?: ToolContext,
     ): Promise<string> {
         const { filename, content, overwrite } = this.normalizeArgs(rawArgs);
 
@@ -185,6 +191,9 @@ export class FileWriteTool implements Tool {
             );
             throw new Error(`Invalid file path or content: ${filename}`);
         }
+
+        // Nobody expects the file any longer after a time-out
+        context?.signal.throwIfAborted();
 
         // Create directory if it doesn't exist
         const directory = dirname(absolutePath);

@@ -57,6 +57,7 @@ describe('package entry', () => {
 
     it.each([
         'tiny-crew/Memory',
+        'tiny-crew/Tools/DatabaseQueryTool',
         'tiny-crew/Tools/FileWriteTool',
         'tiny-crew/Tools/WebScrapeTool',
         'tiny-crew/Tools/TextPromptTool',

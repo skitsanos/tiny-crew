@@ -14,3 +14,17 @@ export class RefusalError extends Error {
         super(`The model refused to answer: ${refusal}`);
     }
 }
+
+/** An answer is not what the response schema asks for */
+export class StructuredOutputError extends Error {
+    override readonly name = 'StructuredOutputError';
+
+    constructor(
+        message: string,
+        /** The model's answer */
+        readonly text: string,
+        cause: unknown,
+    ) {
+        super(message, { cause });
+    }
+}

@@ -2,6 +2,8 @@
  * Core type definitions for the TinyCrew framework
  */
 
+import type { ZodType } from 'zod';
+
 // Task-related interfaces
 export interface TaskResult {
     agent: string;
@@ -26,6 +28,27 @@ export enum TaskStatus {
     FAILED = 'failed',
 }
 
+/** Tokens used by one or more requests to a model */
+export interface TokenUsage {
+    requests: number;
+    inputTokens: number;
+    /** The part of the input tokens that was read from the prompt cache */
+    cachedInputTokens: number;
+    /** The part of the input tokens that was written to the prompt cache */
+    cacheWriteTokens: number;
+    outputTokens: number;
+    /** The part of the output tokens that the model used for reasoning */
+    reasoningTokens: number;
+    totalTokens: number;
+}
+
+export interface UsageReport extends TokenUsage {
+    /** The same for each model, because their prices differ */
+    byModel: Record<string, TokenUsage>;
+}
+
+export type UsageListener = (model: string, usage: TokenUsage) => void;
+
 /** How a queued crew task ended */
 export type TaskOutcome =
     | {
@@ -34,6 +57,8 @@ export type TaskOutcome =
           agent: string;
           result: string;
           error?: undefined;
+          /** Includes choosing the agent */
+          usage: UsageReport;
       }
     | {
           task: string;
@@ -42,6 +67,7 @@ export type TaskOutcome =
           agent?: string;
           result?: undefined;
           error: Error;
+          usage: UsageReport;
       };
 
 export interface Task {
@@ -53,6 +79,8 @@ export interface Task {
     error?: Error;
     createdAt: number;
     updatedAt: number;
+    /** Tokens used for the task; set when it is over */
+    usage?: UsageReport;
     priority?: number;
     dependencies?: string[]; // IDs of tasks that must be completed first
     metadata?: Record<string, any>;
@@ -66,6 +94,24 @@ export interface Task {
  */
 export type ReasoningEffort =
     'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
+
+/** What an answer has to look like, as a Zod schema */
+export interface ResponseSchema<T = unknown> {
+    schema: ZodType<T>;
+    /** Name of the schema for the API: letters, digits, `_` and `-` */
+    name: string;
+}
+
+/** Options for a single piece of work, such as one task */
+export interface RunOptions {
+    /**
+     * Cancels the work when it aborts: it then rejects with the signal's
+     * reason. Use `AbortSignal.timeout()` for a time limit.
+     */
+    signal?: AbortSignal;
+    /** Called with the tokens that each request used, when it has finished */
+    onUsage?: UsageListener;
+}
 
 // Agent configuration interfaces
 export interface AgentConfig {
@@ -98,13 +144,22 @@ export interface AgentConfig {
      * tokens of English text)
      */
     maxToolOutputChars?: number;
+    /**
+     * How long a tool may take, in milliseconds. The model is told when a tool
+     * takes longer, and the signal in its context aborts. Default: no limit
+     */
+    toolTimeoutMs?: number;
+    /**
+     * How many tasks getTask() and getTasks() remember. The oldest finished
+     * ones are forgotten first. Default: 1000
+     */
+    maxTaskRecords?: number;
     metadata?: Record<string, any>;
     /** Preferred model for task execution (overrides ModelRouter for this agent) */
     preferredModel?: string;
     /**
-     * Zod schema for structured output. When provided, the agent will use
-     * OpenAI's Structured Outputs feature to ensure responses match the schema.
-     * Use with zodTextFormat from 'openai/helpers/zod'.
+     * Zod schema for structured output. The agent's answers are JSON that
+     * matches it; a task fails with a `StructuredOutputError` otherwise.
      */
     responseSchema?: {
         schema: any; // Zod schema
@@ -173,11 +228,26 @@ export interface ToolSchema {
     };
 }
 
+/** What an agent passes to a tool along with the arguments */
+export interface ToolContext {
+    /** Aborts when nobody waits for the tool's result any longer */
+    signal: AbortSignal;
+    /** Adds tokens that the tool used itself to those of the agent's task */
+    reportUsage?: UsageListener;
+}
+
 export interface Tool {
     name: string;
     description: string;
     schema: ToolSchema;
-    use: (args: any) => Promise<any>;
+    /** The context is missing when the tool is not called by an agent */
+    use: (args: any, context?: ToolContext) => Promise<any>;
+    /**
+     * Whether calls may run at the same time as others. Set this for tools
+     * that only read, or whose calls do not get in each other's way.
+     * Default: false
+     */
+    parallel?: boolean;
     validateInput?: (args: any) => boolean | Promise<boolean>;
     getCapabilities?: () => string[];
     annotateResult?: (result: any) => ToolResultMetadata;

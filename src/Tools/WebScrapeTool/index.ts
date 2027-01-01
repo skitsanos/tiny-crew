@@ -1,5 +1,5 @@
 import Logger from '../../utils/logger';
-import type { Tool, ToolSchema } from '../../utils/types';
+import type { Tool, ToolContext, ToolSchema } from '../../utils/types';
 import { decodePage } from './charset';
 import { assertPublicHost, isPrivateAddress } from './network';
 import {
@@ -31,6 +31,7 @@ export class WebScrapeTool implements Tool {
     public readonly name = 'WebScrape';
     public readonly description =
         'Scrape content from websites with various extraction options';
+    public readonly parallel = true;
     private readonly logger: Logger;
     private readonly allowedDomains: string[] | null;
     private readonly blockedDomains: string[];
@@ -209,11 +210,11 @@ export class WebScrapeTool implements Tool {
     }
 
     /**
-     * Fetch the page HTML, enforcing timeout and response-size limits.
+     * Fetch the page HTML, until the signal aborts or it gets too large.
      */
     private async fetchHtml(
         url: string,
-        timeout: number,
+        signal: AbortSignal,
         userAgent: string,
     ): Promise<{ html: string; finalUrl: string }> {
         const init: RequestInit = {
@@ -223,7 +224,7 @@ export class WebScrapeTool implements Tool {
                 'Accept-Language': 'en-US,en;q=0.5',
             },
             // Covers all redirects and reading the body
-            signal: AbortSignal.timeout(timeout),
+            signal,
         };
 
         const { response, finalUrl } = await this.followRedirects(url, init);
@@ -293,14 +294,17 @@ export class WebScrapeTool implements Tool {
     /**
      * Extract content from a URL with various options using native fetch.
      */
-    public async use({
-        url,
-        selector = 'body',
-        type = 'text',
-        parseDom = false,
-        timeout,
-        userAgent = this.defaultUserAgent,
-    }: WebScrapeArgs): Promise<unknown> {
+    public async use(
+        {
+            url,
+            selector = 'body',
+            type = 'text',
+            parseDom = false,
+            timeout,
+            userAgent = this.defaultUserAgent,
+        }: WebScrapeArgs,
+        context?: ToolContext,
+    ): Promise<unknown> {
         this.logger.debug(`Scraping URL: ${url}`);
         const timeoutMs = timeout > 0 ? timeout : this.defaultTimeout;
 
@@ -324,14 +328,18 @@ export class WebScrapeTool implements Tool {
             logger: this.logger,
         });
 
+        const timeLimit = AbortSignal.timeout(timeoutMs);
         try {
             const { html, finalUrl } = await this.fetchHtml(
                 url,
-                timeoutMs,
+                context
+                    ? AbortSignal.any([context.signal, timeLimit])
+                    : timeLimit,
                 userAgent,
             );
             return parse(html, finalUrl);
         } catch (error: any) {
+            context?.signal.throwIfAborted();
             this.logger.error(`Error scraping ${url}: ${error}`);
             throw this.normalizeError(error, url, timeoutMs);
         }

@@ -6,6 +6,8 @@
  * folded into a StreamState here.
  */
 
+import type { Response } from 'openai/resources/responses/responses';
+
 import {
     assertResponseSucceeded,
     incompleteReason,
@@ -18,6 +20,8 @@ export interface StreamState {
     toolCalls: ExtractedToolCall[];
     /** Why the response was cut short, if it was */
     incompleteReason?: string;
+    /** The response as the last event had it, once it is over */
+    response?: Partial<Pick<Response, 'usage'>>;
     /** Function calls being assembled across argument-delta events */
     pending: Map<string, { name: string; arguments: string }>;
 }
@@ -59,6 +63,7 @@ export function accumulateStreamEvent(event: any, state: StreamState): void {
             });
             break;
         case 'response.failed':
+            state.response = event.response ?? {};
             assertResponseSucceeded({ ...event.response, status: 'failed' });
             break;
         case 'error':
@@ -96,6 +101,7 @@ function finishCall(event: any, state: StreamState): void {
 }
 
 function captureFinal(event: any, state: StreamState): void {
+    state.response = event.response ?? {};
     assertResponseSucceeded(event.response ?? {});
     if (event.response?.id) {
         state.responseId = event.response.id;

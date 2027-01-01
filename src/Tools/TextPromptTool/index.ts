@@ -7,6 +7,7 @@ import { generationParams, requestText } from '../../utils/responseHelpers';
 import type {
     ModelPurpose,
     Tool,
+    ToolContext,
     ToolParameter,
     ToolSchema,
 } from '../../utils/types';
@@ -73,6 +74,7 @@ export class TextPromptTool implements Tool {
     public readonly name: string;
     public readonly description: string;
     public readonly schema: ToolSchema;
+    public readonly parallel = true;
     private readonly promptTemplate: string;
     private readonly systemPrompt: string;
     private readonly model?: string;
@@ -176,7 +178,10 @@ export class TextPromptTool implements Tool {
     /**
      * Process text using the configured prompt template
      */
-    public async use(args: TextPromptArgs): Promise<string> {
+    public async use(
+        args: TextPromptArgs,
+        context?: ToolContext,
+    ): Promise<string> {
         if (!this.validateInput(args)) {
             throw new Error(`Invalid arguments for ${this.name}`);
         }
@@ -207,6 +212,7 @@ export class TextPromptTool implements Tool {
                     }),
                 },
                 this.logger,
+                { signal: context?.signal, onUsage: context?.reportUsage },
             );
             if (!result) {
                 throw new Error('Empty response from LLM');
@@ -219,10 +225,12 @@ export class TextPromptTool implements Tool {
 
             return result;
         } catch (error) {
-            this.logger.error(
-                `Error processing text with ${this.name}:`,
-                error,
-            );
+            if (!context?.signal.aborted) {
+                this.logger.error(
+                    `Error processing text with ${this.name}:`,
+                    error,
+                );
+            }
             throw error;
         }
     }

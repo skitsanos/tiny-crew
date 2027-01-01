@@ -73,6 +73,8 @@ export class RateLimiter {
     private readonly config: Required<RateLimiterConfig>;
     private readonly logger: Logger;
     private processing = false;
+    /** Ends the wait for the request at the head of the queue */
+    private wake = () => {};
     private stats: RateLimiterStats = {
         totalRequests: 0,
         queuedRequests: 0,
@@ -215,9 +217,13 @@ export class RateLimiter {
                     `Rate limited, waiting ${Math.ceil(waitTime)}ms`,
                 );
                 this.stats.rateLimitHits++;
-                await new Promise((resolve) =>
-                    setTimeout(resolve, Math.ceil(waitTime)),
-                );
+                await new Promise<void>((resolve) => {
+                    const timer = setTimeout(resolve, Math.ceil(waitTime));
+                    this.wake = () => {
+                        clearTimeout(timer);
+                        resolve();
+                    };
+                });
             }
         }
 
@@ -228,11 +234,16 @@ export class RateLimiter {
      * Execute a function with rate limiting
      * @param fn - Function to execute
      * @param requestedTokens - Estimated tokens for this request
+     * @param signal - Takes the request out of the queue when it aborts.
+     * Requests that have started need to handle the signal themselves.
      */
     async execute<T>(
         fn: () => Promise<T>,
         requestedTokens: number = 1000,
+        signal?: AbortSignal,
     ): Promise<T> {
+        signal?.throwIfAborted();
+
         // The bucket never holds more than one minute's budget, so a larger
         // request can only ever run against a full bucket.
         const estimatedTokens = Math.min(
@@ -262,13 +273,22 @@ export class RateLimiter {
 
         // Queue the request
         return new Promise<T>((resolve, reject) => {
-            this.queue.push({
-                execute: fn,
+            const request: QueuedRequest<T> = {
+                execute: () => {
+                    signal?.removeEventListener('abort', leaveQueue);
+                    return fn();
+                },
                 resolve,
                 reject,
                 estimatedTokens,
                 timestamp: Date.now(),
-            });
+            };
+            const leaveQueue = () => {
+                this.removeFromQueue(request);
+                reject(signal?.reason);
+            };
+            signal?.addEventListener('abort', leaveQueue, { once: true });
+            this.queue.push(request);
             this.stats.queuedRequests++;
             this.stats.currentQueueSize = this.queue.length;
             this.logger.debug(
@@ -278,6 +298,16 @@ export class RateLimiter {
             // Start processing if not already
             this.processQueue();
         });
+    }
+
+    private removeFromQueue(request: QueuedRequest<any>): void {
+        const index = this.queue.indexOf(request);
+        if (index === -1) return;
+
+        this.queue.splice(index, 1);
+        this.stats.currentQueueSize = this.queue.length;
+        // The queue may be waiting for this request's turn
+        if (index === 0) this.wake();
     }
 
     /**
