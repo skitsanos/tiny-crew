@@ -286,4 +286,4 @@ expect(stats.totalCalls).toBe(1);
 
 ## License
 
-MIT License
+[MIT License](../LICENSE)

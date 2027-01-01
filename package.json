@@ -2,6 +2,7 @@
     "name": "tiny-crew",
     "version": "4.0.1",
     "description": "TypeScript framework for orchestrating multiple AI agents to solve complex tasks collaboratively",
+    "license": "MIT",
     "module": "src/index.ts",
     "type": "module",
     "exports": {
