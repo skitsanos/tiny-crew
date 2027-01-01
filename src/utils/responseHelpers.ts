@@ -16,7 +16,8 @@ import type {
 import { abortable } from './abort';
 import { RefusalError } from './errors';
 import type Logger from './logger';
-import type { ConversationMessage, LlmConfig } from './types';
+import type { ConversationMessage, LlmConfig, RunOptions } from './types';
+import { usageOf } from './usage';
 
 /** Build a user/system/developer input message */
 export function buildMessage(
@@ -159,11 +160,12 @@ export async function requestText(
     client: OpenAI,
     request: ResponseCreateParamsNonStreaming,
     logger: Logger,
-    signal?: AbortSignal,
+    { signal, onUsage }: RunOptions = {},
 ): Promise<string> {
     const response = await abortable(signal, () =>
         client.responses.create(request, { signal }),
     );
+    onUsage?.(request.model as string, usageOf(response));
     assertResponseSucceeded(response);
 
     const text = extractTextFromResponse(response);

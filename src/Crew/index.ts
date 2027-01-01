@@ -29,7 +29,9 @@ import {
     type TaskOutcome,
     type TaskResult,
     TaskStatus,
+    type UsageReport,
 } from '../utils/types';
+import { trackUsage, UsageTracker } from '../utils/usage';
 import {
     type AgentPerformanceRecord,
     buildAgentDescriptions,
@@ -93,6 +95,7 @@ export class Crew extends EventEmitter {
     private readonly stopTracking = new Map<string, () => void>();
     /** Memory writes that have not finished yet */
     private readonly pendingWrites = new Set<Promise<void>>();
+    private readonly usage = new UsageTracker();
 
     /**
      * Create a new Crew instance
@@ -402,6 +405,15 @@ export class Crew extends EventEmitter {
     }
 
     /**
+     * Get the tokens used for the crew's work so far: choosing agents, their
+     * tasks, and final responses. What its agents do apart from that is not
+     * included.
+     */
+    getUsage(): UsageReport {
+        return this.usage.report();
+    }
+
+    /**
      * Load memory from the backend (useful for persistent backends like JSONFileBackend)
      */
     async loadMemory(): Promise<void> {
@@ -480,9 +492,9 @@ export class Crew extends EventEmitter {
      */
     private async findSuitableAgent(
         task: string,
-        signal?: AbortSignal,
+        options: RunOptions,
     ): Promise<Agent | undefined> {
-        signal?.throwIfAborted();
+        options.signal?.throwIfAborted();
         if (this.agents.size === 0) return undefined;
 
         const taskKeywords = extractTaskKeywords(task);
@@ -536,7 +548,7 @@ export class Crew extends EventEmitter {
                 ...this.generationParams,
             },
             this.logger,
-            signal,
+            options,
         );
         return findAgentByAnswer(agents, answer);
     }
@@ -554,15 +566,16 @@ export class Crew extends EventEmitter {
      * no such agent, when the agent fails or when the task is cancelled.
      */
     async assignTask(task: string, options: RunOptions = {}): Promise<string> {
-        const agent = await this.selectAgent(task, options);
-        return this.performWith(agent, task, options);
+        const tracked = trackUsage(options, this.usage);
+        const agent = await this.selectAgent(task, tracked);
+        return this.performWith(agent, task, tracked);
     }
 
     private async selectAgent(
         task: string,
-        { signal }: RunOptions,
+        options: RunOptions,
     ): Promise<Agent> {
-        const agent = await this.findSuitableAgent(task, signal);
+        const agent = await this.findSuitableAgent(task, options);
         if (!agent) {
             throw new Error(`No suitable agent found for task: ${task}`);
         }
@@ -605,14 +618,18 @@ export class Crew extends EventEmitter {
         task: string,
         options: RunOptions,
     ): Promise<TaskOutcome> {
+        const usage = new UsageTracker();
+        const tracked = trackUsage(options, this.usage, usage);
         let agent: Agent | undefined;
         try {
-            agent = await this.selectAgent(task, options);
+            agent = await this.selectAgent(task, tracked);
+            const result = await this.performWith(agent, task, tracked);
             return {
                 task,
                 status: TaskStatus.COMPLETED,
                 agent: agent.getName(),
-                result: await this.performWith(agent, task, options),
+                result,
+                usage: usage.report(),
             };
         } catch (error) {
             if (!options.signal?.aborted) {
@@ -623,6 +640,7 @@ export class Crew extends EventEmitter {
                 status: TaskStatus.FAILED,
                 agent: agent?.getName(),
                 error: toError(error),
+                usage: usage.report(),
             };
         }
     }
@@ -730,7 +748,7 @@ export class Crew extends EventEmitter {
     }
 
     /** Build the dependency bundle for the synthesis helpers */
-    private synthesisDeps({ signal }: RunOptions): SynthesisDeps {
+    private synthesisDeps(options: RunOptions): SynthesisDeps {
         return {
             client: this.client,
             modelRouter: this.modelRouter,
@@ -739,7 +757,7 @@ export class Crew extends EventEmitter {
             goal: this.goal,
             generationParams: this.generationParams,
             logger: this.logger,
-            signal,
+            options: trackUsage(options, this.usage),
         };
     }
 }

@@ -212,7 +212,7 @@ export class TextPromptTool implements Tool {
                     }),
                 },
                 this.logger,
-                context?.signal,
+                { signal: context?.signal, onUsage: context?.reportUsage },
             );
             if (!result) {
                 throw new Error('Empty response from LLM');

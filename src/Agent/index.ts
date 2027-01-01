@@ -45,7 +45,10 @@ import {
     type TaskResult,
     TaskStatus,
     type Tool,
+    type ToolContext,
+    type UsageReport,
 } from '../utils/types';
+import { trackUsage, usageOf, UsageTracker } from '../utils/usage';
 import { summarizeConversation } from './conversation';
 import { ConversationManager } from './conversationManager';
 import type { MessageBus, SendMessageOptions } from './MessageBus';
@@ -74,9 +77,8 @@ interface Turn {
 }
 
 /** How a task is run, as opposed to what it is about */
-interface RunMode {
+interface RunMode extends RunOptions {
     streaming: boolean;
-    signal?: AbortSignal;
 }
 
 interface TaskOutput {
@@ -126,6 +128,7 @@ export class Agent extends EventEmitter {
     private readonly maxToolOutputChars: number;
     private readonly toolTimeoutMs: number;
     private readonly responseSchema?: { schema: any; name: string };
+    private readonly usage = new UsageTracker();
 
     /** Conversation history + summarization (multi-turn chats) */
     private readonly conversation: ConversationManager;
@@ -176,7 +179,7 @@ export class Agent extends EventEmitter {
             autoManageHistory: config.autoManageHistory ?? true,
             enableSummarization: config.enableSummarization ?? false,
             summarizationThreshold: config.summarizationThreshold ?? 3000,
-            summarize: (history, existingSummary, keepRecentCount, signal) =>
+            summarize: (history, existingSummary, keepRecentCount, options) =>
                 summarizeConversation({
                     history,
                     existingSummary,
@@ -186,7 +189,7 @@ export class Agent extends EventEmitter {
                         summarizationModel ||
                         this.getModelForPurpose('summarization'),
                     logger: this.logger,
-                    signal,
+                    options: trackUsage(options, this.usage),
                 }),
         });
 
@@ -316,6 +319,15 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
         return Array.from(this.taskHistory.values());
     }
 
+    /**
+     * Get the tokens used by all requests of this agent so far, including
+     * those of its tools. Cancelled requests are missing: the API does not
+     * report what they used.
+     */
+    getUsage(): UsageReport {
+        return this.usage.report();
+    }
+
     // ==========================================
     // Conversation History Management
     // ==========================================
@@ -366,7 +378,7 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
         keepRecentCount: number = 10,
         options: RunOptions = {},
     ): Promise<string> {
-        return this.conversation.summarize(keepRecentCount, options.signal);
+        return this.conversation.summarize(keepRecentCount, options);
     }
 
     /**
@@ -411,7 +423,7 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
 
         let response: string;
         try {
-            await this.conversation.add(userMessage, options.signal);
+            await this.conversation.add(userMessage, options);
             response = await this.performTask(
                 message,
                 context,
@@ -423,19 +435,22 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
             throw error;
         }
 
-        await this.rememberAnswer(response, options.signal);
+        await this.rememberAnswer(response, options);
         return response;
     }
 
     /** Cancelling this only keeps the history from being shortened right now */
     private async rememberAnswer(
         content: string,
-        signal?: AbortSignal,
+        options: RunOptions,
     ): Promise<void> {
         try {
-            await this.conversation.add({ role: 'assistant', content }, signal);
+            await this.conversation.add(
+                { role: 'assistant', content },
+                options,
+            );
         } catch (error) {
-            if (!signal?.aborted) throw error;
+            if (!options.signal?.aborted) throw error;
         }
     }
 
@@ -484,18 +499,18 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
 
         let answered = false;
         try {
-            await this.conversation.add(userMessage, options.signal);
+            await this.conversation.add(userMessage, options);
             const { text } = yield* observe(
                 this.runTask(
                     message,
                     context,
                     this.conversation.historyBefore(userMessage),
-                    { streaming: true, signal: options.signal },
+                    { ...options, streaming: true },
                 ),
                 onChunk,
             );
             answered = true;
-            await this.rememberAnswer(text, options.signal);
+            await this.rememberAnswer(text, options);
 
             const done: StreamChunk = { type: 'done', isComplete: true };
             onChunk?.(done);
@@ -526,7 +541,7 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
             taskDescription,
             memoryContext,
             chatHistory,
-            { streaming: true, signal: options.signal },
+            { ...options, streaming: true },
         );
         yield { type: 'done', isComplete: true };
         return text;
@@ -543,6 +558,7 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
         mode: RunMode,
     ): AsyncGenerator<StreamChunk, TaskOutput, unknown> {
         const { streaming, signal } = mode;
+        const usage = new UsageTracker();
         const task = this.createTask(taskDescription);
         this.updateTaskStatus(task.id, TaskStatus.IN_PROGRESS);
 
@@ -565,20 +581,23 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
                     memoryContext,
                     chatHistory,
                 ),
-                mode,
+                trackUsage(mode, this.usage, usage),
             );
             settled = true;
+            task.usage = usage.report();
             this.completeTask(task, output, streaming);
             return output;
         } catch (error) {
             // A throwing event listener must not turn a finished task around
             if (!settled) {
                 settled = true;
+                task.usage = usage.report();
                 this.failTask(task, toError(error), signal?.aborted);
             }
             throw error;
         } finally {
             if (!settled) {
+                task.usage = usage.report();
                 this.failTask(
                     task,
                     new Error('The stream was closed before the task finished'),
@@ -616,6 +635,7 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
                 model: this.getModelForPurpose('task_execution'),
                 responseId,
                 toolsUsed: toolsUsed.length > 0 ? toolsUsed : undefined,
+                usage: task.usage,
                 ...(streaming ? { streaming } : {}),
             },
         };
@@ -633,6 +653,7 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
             metadata: {
                 taskId: task.id,
                 model: this.getModelForPurpose('task_execution'),
+                usage: task.usage,
                 ...(cancelled ? { cancelled } : {}),
             },
         };
@@ -665,7 +686,7 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
      */
     private async *runToolLoop(
         conversation: ResponseInputItem[],
-        { streaming, signal }: RunMode,
+        mode: RunMode,
     ): AsyncGenerator<StreamChunk, TaskOutput, unknown> {
         const toolsUsed: string[] = [];
         let input = conversation;
@@ -673,9 +694,9 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
 
         for (let round = 0; ; round++) {
             const request = this.buildRequest(input, round, previousResponseId);
-            const turn = streaming
-                ? yield* this.streamTurn(request, signal)
-                : await this.requestTurn(request, signal);
+            const turn = mode.streaming
+                ? yield* this.streamTurn(request, mode)
+                : await this.requestTurn(request, mode);
 
             if (turn.toolCalls.length === 0 || round >= this.maxToolRounds) {
                 // Half of a JSON document is no use either
@@ -697,7 +718,7 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
 
             // previous_response_id keeps the conversation and the calls on the
             // API side, so only the outputs need to be sent.
-            input = yield* this.runToolCalls(turn.toolCalls, signal);
+            input = yield* this.runToolCalls(turn.toolCalls, mode);
             toolsUsed.push(...turn.toolCalls.map((call) => call.name));
             previousResponseId = turn.responseId;
         }
@@ -742,9 +763,9 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
     /** Get a complete response */
     private async requestTurn(
         request: ResponseCreateParamsNonStreaming,
-        signal?: AbortSignal,
+        options: RunOptions,
     ): Promise<Turn> {
-        const response = await this.createResponse(request, signal);
+        const response = await this.createResponse(request, options);
         return {
             text: extractTextFromResponse(response),
             toolCalls: extractToolCalls(response.output ?? []),
@@ -755,12 +776,13 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
 
     private async createResponse(
         request: ResponseCreateParamsNonStreaming,
-        signal?: AbortSignal,
+        { signal, onUsage }: RunOptions,
     ): Promise<Response> {
         this.logger.debug('Request:', request);
         const response = await abortable(signal, () =>
             this.client.responses.create(request, { signal }),
         );
+        onUsage?.(request.model as string, usageOf(response));
         assertResponseSucceeded(response);
         const reason = incompleteReason(response);
         if (reason) warnCutShort(this.logger, reason);
@@ -770,7 +792,7 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
     /** Get a response as a stream, yielding its text as it arrives */
     private async *streamTurn(
         request: ResponseCreateParamsNonStreaming,
-        signal?: AbortSignal,
+        { signal, onUsage }: RunOptions,
     ): AsyncGenerator<StreamChunk, Turn, unknown> {
         this.logger.debug('Streaming request:', request);
         const stream = await abortable(signal, () =>
@@ -781,24 +803,30 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
         );
 
         const state = createStreamState();
-        for await (const event of abortableItems(signal, stream)) {
-            if (event.type !== 'response.output_text.delta') {
-                accumulateStreamEvent(event, state);
-                continue;
-            }
+        try {
+            for await (const event of abortableItems(signal, stream)) {
+                if (event.type !== 'response.output_text.delta') {
+                    accumulateStreamEvent(event, state);
+                    continue;
+                }
 
-            state.fullText += event.delta;
-            const chunk: StreamChunk = {
-                type: 'text',
-                content: event.delta,
-                isComplete: false,
-            };
-            this.emit(AgentEvent.STREAM_CHUNK, {
-                agent: this.name,
-                chunk,
-                timestamp: Date.now(),
-            });
-            yield chunk;
+                state.fullText += event.delta;
+                const chunk: StreamChunk = {
+                    type: 'text',
+                    content: event.delta,
+                    isComplete: false,
+                };
+                this.emit(AgentEvent.STREAM_CHUNK, {
+                    agent: this.name,
+                    chunk,
+                    timestamp: Date.now(),
+                });
+                yield chunk;
+            }
+        } finally {
+            if (state.response) {
+                onUsage?.(request.model as string, usageOf(state.response));
+            }
         }
         if (state.incompleteReason) {
             warnCutShort(this.logger, state.incompleteReason);
@@ -815,11 +843,11 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
     /** Run tool calls, returning the items that report their outputs in order */
     private async *runToolCalls(
         toolCalls: ExtractedToolCall[],
-        signal?: AbortSignal,
+        options: RunOptions,
     ): AsyncGenerator<StreamChunk, ResponseInputItem[], unknown> {
         const outputs: ResponseInputItem[] = [];
         for (const group of groupToolCalls(toolCalls, this.tools)) {
-            outputs.push(...(yield* this.runToolGroup(group, signal)));
+            outputs.push(...(yield* this.runToolGroup(group, options)));
         }
         return outputs;
     }
@@ -827,7 +855,7 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
     /** Run tool calls at the same time, yielding each output when it is there */
     private async *runToolGroup(
         toolCalls: ExtractedToolCall[],
-        signal?: AbortSignal,
+        options: RunOptions,
     ): AsyncGenerator<StreamChunk, ResponseInputItem[], unknown> {
         for (const call of toolCalls) {
             yield {
@@ -838,15 +866,21 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
             };
         }
 
-        const { controller, release } = followSignal(signal);
+        const { controller, release } = followSignal(options.signal);
+        const context: ToolContext = {
+            signal: controller.signal,
+            reportUsage: options.onUsage,
+        };
         try {
             const outputs: ResponseInputItem[] = [];
             const running = new Map(
                 toolCalls.map((call, index) => [
                     index,
-                    this.runToolCall(call, controller.signal).then(
-                        (output) => ({ call, index, output }),
-                    ),
+                    this.runToolCall(call, context).then((output) => ({
+                        call,
+                        index,
+                        output,
+                    })),
                 ]),
             );
             while (running.size > 0) {
@@ -885,7 +919,7 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
      */
     private async runToolCall(
         call: ExtractedToolCall,
-        signal?: AbortSignal,
+        context: ToolContext,
     ): Promise<string> {
         const parsed = parseToolArguments(call.arguments);
         if (!parsed.success) {
@@ -903,14 +937,14 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
             const result = await this.executeTool(
                 call.name,
                 parsed.args,
-                signal,
+                context,
             );
             // stringify() returns undefined for tools that return nothing
             return typeof result === 'string'
                 ? result
                 : (JSON.stringify(result) ?? 'null');
         } catch (error) {
-            signal?.throwIfAborted();
+            context.signal.throwIfAborted();
             return JSON.stringify({ error: toError(error).message });
         }
     }
@@ -1153,7 +1187,7 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
     private async executeTool(
         toolName: string,
         args: any,
-        signal?: AbortSignal,
+        context: ToolContext,
     ): Promise<any> {
         const tool = this.tools.get(toolName);
 
@@ -1164,7 +1198,7 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
         this.logger.debug(`Executing tool ${toolName} with args:`, args);
 
         const limit = {
-            parent: signal,
+            parent: context.signal,
             ms: this.toolTimeoutMs,
             error: () =>
                 new Error(
@@ -1172,12 +1206,12 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
                 ),
         };
         try {
-            const result = await withTimeLimit(limit, async (toolSignal) => {
+            const result = await withTimeLimit(limit, async (signal) => {
                 if (tool.validateInput && !(await tool.validateInput(args))) {
                     throw new Error(`Invalid arguments for tool ${toolName}`);
                 }
-                toolSignal.throwIfAborted();
-                return tool.use(args, { signal: toolSignal });
+                signal.throwIfAborted();
+                return tool.use(args, { ...context, signal });
             });
             this.emit(AgentEvent.TOOL_USED, {
                 agent: this.name,
@@ -1188,7 +1222,7 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
             });
             return result;
         } catch (error) {
-            if (!signal?.aborted) {
+            if (!context.signal.aborted) {
                 this.logger.error(`Error executing tool ${toolName}:`, error);
             }
             throw error;
@@ -1209,8 +1243,8 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
         options: RunOptions = {},
     ): Promise<string> {
         const run = this.runTask(taskDescription, memoryContext, chatHistory, {
+            ...options,
             streaming: false,
-            signal: options.signal,
         });
         let next = await run.next();
         while (!next.done) next = await run.next();
@@ -1252,7 +1286,7 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
                     ],
                     ...generationParams(this.llmConfig),
                 },
-                options.signal,
+                trackUsage(options, this.usage),
             );
 
             const reflectionContent =

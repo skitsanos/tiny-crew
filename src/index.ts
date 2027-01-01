@@ -27,3 +27,4 @@ export {
     withRateLimit,
 } from './utils/rateLimiter';
 export * from './utils/types';
+export { usageOf } from './utils/usage';

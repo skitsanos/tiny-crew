@@ -26,6 +26,27 @@ export enum TaskStatus {
     FAILED = 'failed',
 }
 
+/** Tokens used by one or more requests to a model */
+export interface TokenUsage {
+    requests: number;
+    inputTokens: number;
+    /** The part of the input tokens that was read from the prompt cache */
+    cachedInputTokens: number;
+    /** The part of the input tokens that was written to the prompt cache */
+    cacheWriteTokens: number;
+    outputTokens: number;
+    /** The part of the output tokens that the model used for reasoning */
+    reasoningTokens: number;
+    totalTokens: number;
+}
+
+export interface UsageReport extends TokenUsage {
+    /** The same for each model, because their prices differ */
+    byModel: Record<string, TokenUsage>;
+}
+
+export type UsageListener = (model: string, usage: TokenUsage) => void;
+
 /** How a queued crew task ended */
 export type TaskOutcome =
     | {
@@ -34,6 +55,8 @@ export type TaskOutcome =
           agent: string;
           result: string;
           error?: undefined;
+          /** Includes choosing the agent */
+          usage: UsageReport;
       }
     | {
           task: string;
@@ -42,6 +65,7 @@ export type TaskOutcome =
           agent?: string;
           result?: undefined;
           error: Error;
+          usage: UsageReport;
       };
 
 export interface Task {
@@ -53,6 +77,8 @@ export interface Task {
     error?: Error;
     createdAt: number;
     updatedAt: number;
+    /** Tokens used for the task; set when it is over */
+    usage?: UsageReport;
     priority?: number;
     dependencies?: string[]; // IDs of tasks that must be completed first
     metadata?: Record<string, any>;
@@ -74,6 +100,8 @@ export interface RunOptions {
      * reason. Use `AbortSignal.timeout()` for a time limit.
      */
     signal?: AbortSignal;
+    /** Called with the tokens that each request used, when it has finished */
+    onUsage?: UsageListener;
 }
 
 // Agent configuration interfaces
@@ -191,6 +219,8 @@ export interface ToolSchema {
 export interface ToolContext {
     /** Aborts when nobody waits for the tool's result any longer */
     signal: AbortSignal;
+    /** Adds tokens that the tool used itself to those of the agent's task */
+    reportUsage?: UsageListener;
 }
 
 export interface Tool {

@@ -7,7 +7,7 @@
  */
 
 import type Logger from '../utils/logger';
-import type { ConversationMessage } from '../utils/types';
+import type { ConversationMessage, RunOptions } from '../utils/types';
 import { AgentEvent } from '../utils/types';
 import {
     isSummaryMessage,
@@ -33,7 +33,7 @@ export interface ConversationManagerOptions {
         history: ConversationMessage[],
         existingSummary: string,
         keepRecentCount: number,
-        signal?: AbortSignal,
+        options: RunOptions,
     ) => Promise<SummarizeResult>;
 }
 
@@ -88,7 +88,7 @@ export class ConversationManager {
      */
     async add(
         message: ConversationMessage,
-        signal?: AbortSignal,
+        options: RunOptions = {},
     ): Promise<void> {
         this.history.push(message);
         this.opts.emit(AgentEvent.MESSAGE_ADDED, {
@@ -98,7 +98,7 @@ export class ConversationManager {
         });
 
         if (this.history.length > this.opts.maxHistoryMessages) {
-            await this.trim(signal);
+            await this.trim(options);
         }
     }
 
@@ -107,7 +107,7 @@ export class ConversationManager {
      * rolling summary. When summarization is enabled and history is large,
      * summarize first.
      */
-    private async trim(signal?: AbortSignal): Promise<void> {
+    private async trim(options: RunOptions = {}): Promise<void> {
         const max = this.opts.maxHistoryMessages;
 
         if (
@@ -116,7 +116,7 @@ export class ConversationManager {
         ) {
             await this.summarize(
                 Math.min(DEFAULT_KEEP_RECENT, Math.max(1, Math.floor(max / 2))),
-                signal,
+                options,
             );
         }
 
@@ -156,7 +156,7 @@ export class ConversationManager {
     /** Summarize older history, keeping the most recent `keepRecentCount` */
     async summarize(
         keepRecentCount = DEFAULT_KEEP_RECENT,
-        signal?: AbortSignal,
+        options: RunOptions = {},
     ): Promise<string> {
         const current = this.history;
         const snapshot = [...current];
@@ -164,7 +164,7 @@ export class ConversationManager {
             snapshot,
             this.summary,
             keepRecentCount,
-            signal,
+            options,
         );
 
         // Cleared, replaced or summarized by someone else in the meantime

@@ -12,7 +12,7 @@ Welcome to the TinyCrew documentation. TinyCrew is a TypeScript framework for bu
 | [Multi-Model Routing](./multi-model-routing.md) | Cost optimization with model routing |
 | [Conversation History](./conversation-history.md) | Multi-turn conversations and summarization |
 | [Response Streaming](./streaming.md) | Real-time response streaming |
-| [Cancellation and Time Limits](./running-tasks.md) | Stopping tasks and limiting how long tools may take |
+| [Cancellation and Token Usage](./running-tasks.md) | Stopping tasks, time limits for tools, and counting tokens |
 | [Agent Messaging](./agent-messaging.md) | Agent-to-agent communication |
 | [Structured Output](./structured-output.md) | Type-safe JSON responses with Zod schemas |
 | [Memory Tools](./memory-tools.md) | Design for agent-managed memory (not implemented) |
@@ -73,11 +73,12 @@ Extensions that allow agents to interact with external services, files, and APIs
 | `summarizeHistory(keepRecentCount?, options?)` | Summarize old messages to reduce context |
 | `getConversationSummary()` | Get the current conversation summary |
 | `estimateHistoryTokens()` | Estimate token count of history |
+| `getUsage()` | Get the [tokens used](./running-tasks.md#token-usage) so far |
 | `connectToMessageBus(bus)` | Connect to message bus |
 | `sendMessage(to, content, options?)` | Send message to another agent |
 | `onMessage(handler)` | Register message handler |
 
-Except for `sendMessage()`, `options` can have a `signal` that [cancels the work](./running-tasks.md).
+Except for `sendMessage()`, `options` can have a `signal` that [cancels the work](./running-tasks.md), and an `onUsage` function that gets the tokens used by each request.
 
 ### Events
 
@@ -139,8 +140,9 @@ interface AgentConfig {
 | `executeTasksInParallel(options?)` | Execute tasks in parallel and return their outcomes |
 | `achieveCrewGoal(options?)` | Generate final summary |
 | `provideFinalResponse(prompt?, options?)` | Generate custom final response |
+| `getUsage()` | Get the [tokens used](./running-tasks.md#token-usage) so far |
 
-`options` can have a `signal` that [cancels the work](./running-tasks.md#crews).
+`options` can have a `signal` that [cancels the work](./running-tasks.md#crews), and an `onUsage` function that gets the tokens used by each request.
 
 ### How a Task Finds Its Agent
 
@@ -156,6 +158,7 @@ import { TaskStatus } from 'tiny-crew';
 for (const outcome of await crew.executeAllTasks()) {
     if (outcome.status === TaskStatus.COMPLETED) {
         console.log(`${outcome.agent}: ${outcome.result}`);
+        console.log(`Tokens used: ${outcome.usage.totalTokens}`);
     } else {
         console.error(`${outcome.task} failed:`, outcome.error);
     }

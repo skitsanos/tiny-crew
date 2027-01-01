@@ -10,7 +10,7 @@ import type OpenAI from 'openai';
 
 import type Logger from '../utils/logger';
 import { buildMessage, requestText } from '../utils/responseHelpers';
-import type { ConversationMessage } from '../utils/types';
+import type { ConversationMessage, RunOptions } from '../utils/types';
 
 const SUMMARY_PREFIX = '[Previous conversation summary:';
 
@@ -21,7 +21,7 @@ export interface SummarizeParams {
     client: OpenAI;
     model: string;
     logger: Logger;
-    signal?: AbortSignal;
+    options: RunOptions;
 }
 
 export interface SummarizeResult {
@@ -156,7 +156,7 @@ export async function summarizeConversation(
                 ],
             },
             logger,
-            params.signal,
+            params.options,
         );
 
         if (!summary) {
@@ -183,7 +183,7 @@ export async function summarizeConversation(
             previousLength: history.length,
         };
     } catch (error) {
-        params.signal?.throwIfAborted();
+        params.options.signal?.throwIfAborted();
         logger.error('Error during summarization:', error);
         // Fall back to simple trimming if summarization fails
         return {

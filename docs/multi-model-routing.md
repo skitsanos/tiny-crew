@@ -191,6 +191,8 @@ For a typical workflow with 10 tasks:
 
 With routing, you use the cheaper model for 20 of 31 LLM calls.
 
+To see what your own crew uses, look at `crew.getUsage().byModel`. [Token Usage](./running-tasks.md#token-usage) explains it.
+
 ## API Reference
 
 ### ModelRouter Class

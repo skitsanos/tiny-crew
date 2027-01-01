@@ -19,7 +19,7 @@ import {
     toResponseInputItem,
 } from '../utils/responseHelpers';
 import { fillTemplate } from '../utils/template';
-import type { ConversationMessage } from '../utils/types';
+import type { ConversationMessage, RunOptions } from '../utils/types';
 
 export interface SynthesisDeps {
     client: OpenAI;
@@ -30,7 +30,7 @@ export interface SynthesisDeps {
     /** Optional generation params (temperature/max_output_tokens/reasoning) */
     generationParams: GenerationParams;
     logger: Logger;
-    signal?: AbortSignal;
+    options: RunOptions;
 }
 
 /** Concatenate all stored task results into a prompt-ready block */
@@ -79,7 +79,7 @@ export async function generateFinalResponse(
             ...deps.generationParams,
         },
         deps.logger,
-        deps.signal,
+        deps.options,
     );
 }
 
@@ -103,6 +103,6 @@ export async function generateGoalSummary(
             ...deps.generationParams,
         },
         deps.logger,
-        deps.signal,
+        deps.options,
     );
 }

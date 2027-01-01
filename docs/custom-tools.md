@@ -127,6 +127,17 @@ public async use(args: { url: string }, context?: ToolContext): Promise<any> {
 
 There is no context when you call a tool yourself without one.
 
+## Token Usage
+
+If your tool calls a model, report the tokens, so that they are part of the [agent's usage](./running-tasks.md#token-usage):
+
+```typescript
+import { usageOf } from 'tiny-crew';
+
+const response = await openai.responses.create({ model, input });
+context?.reportUsage?.(model, usageOf(response));
+```
+
 ## Tool Schema Requirements
 
 When every parameter is required, TinyCrew turns on OpenAI's strict mode, which guarantees that the arguments match your schema:

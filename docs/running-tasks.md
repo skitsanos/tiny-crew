@@ -1,6 +1,6 @@
-# Cancellation and Time Limits
+# Cancellation, Time Limits and Token Usage
 
-Agents and crews can run for minutes. This guide shows how to stop them and how to limit how long tools may take.
+Agents and crews can run for minutes and send many requests. This guide shows how to stop them, how to limit how long tools may take, and how to find out how many tokens they used.
 
 ## Cancelling Work
 
@@ -62,6 +62,56 @@ const agent = new Agent({
 When a tool takes longer, the task goes on: the model is told that the tool did not finish in time and can try something else.
 
 The agent stops waiting, but it cannot stop the tool's code. Tools have to do that themselves, with the `signal` they get: see [Cancellation in Custom Tools](./custom-tools.md#cancellation). The built-in tools do so.
+
+## Token Usage
+
+Agents and crews add up the tokens of all their requests:
+
+```typescript
+const { requests, inputTokens, outputTokens, byModel } = crew.getUsage();
+```
+
+| Field | Description |
+|-------|-------------|
+| `requests` | Number of requests to a model |
+| `inputTokens` | All input tokens, including the next two |
+| `cachedInputTokens` | Input tokens read from the prompt cache |
+| `cacheWriteTokens` | Input tokens written to the prompt cache |
+| `outputTokens` | All output tokens, including the next one |
+| `reasoningTokens` | Output tokens used for reasoning |
+| `totalTokens` | Input and output tokens |
+| `byModel` | The same fields for each model, by its name |
+
+`byModel` is there because models differ in price. To get the cost, multiply by the prices in [OpenAI's price list](https://developers.openai.com/api/docs/pricing).
+
+- `agent.getUsage()` covers everything the agent did, including summaries of its history and reflections.
+- `crew.getUsage()` covers the work of the crew: choosing agents, their tasks, and final responses. What you let its agents do directly is not included.
+
+### For a Single Task
+
+The `usage` of a [task outcome](./README.md#task-outcomes) covers that task, including the choice of the agent:
+
+```typescript
+for (const { task, usage } of await crew.executeAllTasks()) {
+    console.log(`${task}: ${usage.totalTokens} tokens`);
+}
+```
+
+For an agent, it is in `agent.getTask(id).usage` and in the `metadata` of the `TASK_COMPLETED` and `TASK_FAILED` events.
+
+To follow any other call, pass `onUsage`. It is called after every request:
+
+```typescript
+await agent.chat('Hello!', '', {
+    onUsage: (model, usage) => console.log(model, usage.totalTokens)
+});
+```
+
+### What Is Not Counted
+
+- **Cancelled requests.** They may cost something, but the API does not report how much.
+- **Tools that call a model themselves**, unless they [report what they used](./custom-tools.md#token-usage). `TextPromptTool` does.
+- **Servers that do not report usage.** Their requests count, with 0 tokens.
 
 ## See Also
 
