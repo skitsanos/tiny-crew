@@ -20,7 +20,7 @@ async function runWebScrapeExample() {
     }
 
     const openai = new OpenAI({ apiKey });
-    const baseModel = process.env.DEFAULT_MODEL || 'gpt-4o';
+    const baseModel = process.env.DEFAULT_MODEL || 'gpt-6.2-sol';
 
     // Initialize tools
     const webScrapeTool = new WebScrapeTool({
@@ -47,7 +47,6 @@ async function runWebScrapeExample() {
         {
             goal: 'Research, analyze, and summarize information about AI-assisted warfare technologies',
             model: baseModel,
-            temperature: 0.5,
         },
         openai,
     );
@@ -64,7 +63,6 @@ async function runWebScrapeExample() {
                 'information_extraction',
                 'critical_evaluation',
             ],
-            temperature: 0.4,
             systemPrompt: dedent`
             You are a skilled research assistant specialized in extracting relevant information from web sources.
             Your task is to gather facts, key points, and insights from websites related to your assigned topics.
@@ -90,7 +88,6 @@ async function runWebScrapeExample() {
                 'critical_thinking',
                 'insight_generation',
             ],
-            temperature: 0.5,
             systemPrompt: dedent`
             You are an analytical expert who excels at synthesizing information from different sources.
             Your task is to identify key patterns, trends, and insights from the research gathered.
@@ -114,7 +111,6 @@ async function runWebScrapeExample() {
                 'narrative_development',
                 'file_management',
             ],
-            temperature: 0.6,
             systemPrompt: dedent`
             You are an expert writer specializing in creating clear, engaging reports from complex information.
             Your task is to transform research and analysis into well-structured documents with a coherent narrative.

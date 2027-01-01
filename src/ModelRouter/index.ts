@@ -5,6 +5,7 @@
  * and more capable models for complex reasoning.
  */
 
+import { FALLBACK_MODEL } from '../utils/fallbackModel';
 import type { ModelPurpose, ModelRouterConfig } from '../utils/types';
 
 /**
@@ -22,8 +23,6 @@ const ENV_VAR_MAP: Record<ModelPurpose, string> = {
     planning: 'MODEL_PLANNING',
 };
 
-const DEFAULT_MODEL_FALLBACK = 'gpt-4o-mini';
-
 export class ModelRouter {
     private readonly defaultModel: string;
     private readonly purposeModels: Map<ModelPurpose, string>;
@@ -35,10 +34,9 @@ export class ModelRouter {
             : undefined;
 
         // Validate and set default model
-        const defaultModel = config?.defaultModel || DEFAULT_MODEL_FALLBACK;
+        const defaultModel = config?.defaultModel || FALLBACK_MODEL;
         this.defaultModel =
-            this.validateModel(defaultModel, 'defaultModel') ||
-            DEFAULT_MODEL_FALLBACK;
+            this.validateModel(defaultModel, 'defaultModel') || FALLBACK_MODEL;
 
         this.purposeModels = new Map();
 
@@ -99,8 +97,7 @@ export class ModelRouter {
      * - MODEL_PLANNING: Model for planning
      */
     static fromEnv(
-        defaultModel: string = process.env.DEFAULT_MODEL ||
-            DEFAULT_MODEL_FALLBACK,
+        defaultModel: string = process.env.DEFAULT_MODEL || FALLBACK_MODEL,
     ): ModelRouter {
         const models: Partial<Record<ModelPurpose, string>> = {};
 

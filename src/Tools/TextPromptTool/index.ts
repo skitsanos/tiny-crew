@@ -1,6 +1,7 @@
 import type OpenAI from 'openai';
 
 import type { ModelRouter } from '../../ModelRouter';
+import { FALLBACK_MODEL } from '../../utils/fallbackModel';
 import Logger from '../../utils/logger';
 import { generationParams, requestText } from '../../utils/responseHelpers';
 import type {
@@ -153,7 +154,7 @@ export class TextPromptTool implements Tool {
     private getModel(): string {
         return (
             this.modelRouter?.resolveModel(this.purpose, this.model) ??
-            (this.model || process.env.DEFAULT_MODEL || 'gpt-4o')
+            (this.model || process.env.DEFAULT_MODEL || FALLBACK_MODEL)
         );
     }
 

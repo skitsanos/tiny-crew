@@ -37,7 +37,7 @@ async function runPersistentMemoryExample() {
     }
 
     const openai = new OpenAI({ apiKey });
-    const baseModel = process.env.DEFAULT_MODEL || 'gpt-4o-mini';
+    const baseModel = process.env.DEFAULT_MODEL || 'gpt-6-luna';
 
     // Configure JSON file backend for persistent memory
     const memoryBackend = new JSONFileBackend({
@@ -63,7 +63,6 @@ async function runPersistentMemoryExample() {
             id: 'technology-knowledge-base',
             goal: 'Build a knowledge base about technology topics through research and analysis',
             model: baseModel,
-            temperature: 0.5,
         },
         openai,
         [], // empty chat history
@@ -91,7 +90,6 @@ async function runPersistentMemoryExample() {
             expectedOutput: 'Concise technical summaries with key facts',
             model: baseModel,
             capabilities: ['research', 'summarization', 'technical_writing'],
-            temperature: 0.4,
             systemPrompt: dedent`
             You are a technical researcher who provides accurate, concise summaries of technology topics.
             Focus on key facts, recent developments, and practical applications.
@@ -111,7 +109,6 @@ async function runPersistentMemoryExample() {
                 'trend_identification',
                 'insight_generation',
             ],
-            temperature: 0.5,
             systemPrompt: dedent`
             You are a technology analyst who identifies patterns and provides actionable insights.
             Base your analysis on available data and clearly state your reasoning.

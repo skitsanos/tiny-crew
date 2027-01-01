@@ -97,13 +97,13 @@ const { client, stats } = createMockOpenAIClient({
 const agent = new Agent({
     name: 'Test',
     goal: 'Test',
-    model: 'gpt-4o'
+    model: 'gpt-6.2-sol'
 }, client);
 
 await agent.chat('Hello');
 
 expect(stats.totalCalls).toBe(1);
-expect(stats.lastModel).toBe('gpt-4o');
+expect(stats.lastModel).toBe('gpt-6.2-sol');
 expect(stats.callHistory).toHaveLength(1);
 ```
 
@@ -346,8 +346,7 @@ describeWithApi('API Integration', () => {
         const agent = new Agent({
             name: 'Extractor',
             goal: 'Extract data',
-            model: 'gpt-4o-mini',
-            temperature: 0.1
+            model: 'gpt-6-luna'
         }, client);
 
         const result = await agent.performTask('Extract: John is 30');
@@ -374,6 +373,8 @@ bun test --coverage
 # Include the tests that call the real API
 RUN_LIVE_TESTS=1 bun test
 ```
+
+The live tests use `DEFAULT_MODEL`, or `gpt-6-luna` when it is not set. GitHub Actions runs `bun test` on every pull request without an API key, so the live tests are skipped there.
 
 ## See Also
 

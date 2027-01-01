@@ -442,8 +442,8 @@ describe('Summarization Model Configuration', () => {
             {
                 name: 'TestAgent',
                 goal: 'Test goal',
-                model: 'gpt-4',
-                summarizationModel: 'gpt-4o-mini',
+                model: 'gpt-6.2-sol',
+                summarizationModel: 'gpt-6-luna',
                 enableSummarization: true,
             },
             client,
@@ -456,7 +456,7 @@ describe('Summarization Model Configuration', () => {
 
         await agent.summarizeHistory(5);
 
-        expect(usedModel).toBe('gpt-4o-mini');
+        expect(usedModel).toBe('gpt-6-luna');
     });
 
     it('falls back to agent model when summarization model not specified', async () => {
@@ -486,7 +486,7 @@ describe('Summarization Model Configuration', () => {
             {
                 name: 'TestAgent',
                 goal: 'Test goal',
-                model: 'gpt-4-turbo',
+                model: 'gpt-6.2-sol',
                 enableSummarization: true,
             },
             client,

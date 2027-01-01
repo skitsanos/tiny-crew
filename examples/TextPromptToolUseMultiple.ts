@@ -124,7 +124,6 @@ Additional requirements:
         `,
         systemPrompt:
             'You are an expert at explaining complex topics in accessible ways without sacrificing accuracy.',
-        temperature: 0.5,
     });
 
     logger.info('Testing concept explainer...');

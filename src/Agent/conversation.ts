@@ -9,11 +9,7 @@ import dedent from 'dedent';
 import type OpenAI from 'openai';
 
 import type Logger from '../utils/logger';
-import {
-    buildMessage,
-    generationParams,
-    requestText,
-} from '../utils/responseHelpers';
+import { buildMessage, requestText } from '../utils/responseHelpers';
 import type { ConversationMessage } from '../utils/types';
 
 const SUMMARY_PREFIX = '[Previous conversation summary:';
@@ -24,7 +20,6 @@ export interface SummarizeParams {
     keepRecentCount: number;
     client: OpenAI;
     model: string;
-    temperature?: number;
     logger: Logger;
 }
 
@@ -144,6 +139,8 @@ export async function summarizeConversation(
     );
 
     try {
+        // The agent's generation options are left out: they are meant for its
+        // own model, and the summarization model may reject them
         const summary = await requestText(params.client, {
             model: params.model,
             input: [
@@ -153,7 +150,6 @@ export async function summarizeConversation(
                 ),
                 buildMessage('user', prompt),
             ],
-            ...generationParams({ temperature: params.temperature }),
         });
 
         if (!summary) {

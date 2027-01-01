@@ -60,8 +60,8 @@ export interface Task {
 
 /**
  * Reasoning effort for reasoning-capable models. Lower effort is faster and
- * cheaper. Note that the accepted values vary by model generation: gpt-5.0
- * uses 'minimal', while gpt-5.1+ use 'none' as the lowest and add 'xhigh'.
+ * cheaper. Note that the accepted values vary by model: gpt-6-luna and
+ * gpt-6.1-terra start at 'none', gpt-6.2-sol and gpt-6.3-astra at 'low'.
  * The framework passes the value through; the model validates it.
  */
 export type ReasoningEffort =
@@ -78,9 +78,13 @@ export interface AgentConfig {
     goal: string;
     expectedOutput?: string;
     systemPrompt?: string;
+    /**
+     * Left to the model when not set. Reasoning models reject it; gpt-6-luna
+     * and gpt-6.1-terra accept it with `reasoningEffort: 'none'`.
+     */
     temperature?: number;
     maxTokens?: number;
-    /** Reasoning effort for reasoning-capable models (e.g. gpt-5.x) */
+    /** Reasoning effort for reasoning-capable models (e.g. gpt-6.x) */
     reasoningEffort?: ReasoningEffort;
     capabilities?: string[]; // What this agent is good at
     /**
@@ -193,7 +197,7 @@ export interface CrewConfig {
     model?: string;
     temperature?: number;
     maxTokens?: number;
-    /** Reasoning effort for reasoning-capable models (e.g. gpt-5.x) */
+    /** Reasoning effort for reasoning-capable models (e.g. gpt-6.x) */
     reasoningEffort?: ReasoningEffort;
     summarizationPrompt?: string;
     taskAssignmentPrompt?: string;
@@ -205,7 +209,7 @@ export interface LlmConfig {
     model: string;
     temperature?: number;
     maxTokens?: number;
-    /** Reasoning effort for reasoning-capable models (e.g. gpt-5.x) */
+    /** Reasoning effort for reasoning-capable models (e.g. gpt-6.x) */
     reasoningEffort?: ReasoningEffort;
     topP?: number;
     frequencyPenalty?: number;

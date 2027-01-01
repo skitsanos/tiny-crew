@@ -369,8 +369,7 @@ describeWithApi('Structured Output - API Integration', () => {
             {
                 name: 'PersonExtractor',
                 goal: 'Extract person information from text',
-                model: process.env.DEFAULT_MODEL || 'gpt-4o-mini',
-                temperature: 0.1,
+                model: process.env.DEFAULT_MODEL || 'gpt-6-luna',
                 responseSchema: {
                     schema: PersonSchema,
                     name: 'person_data',
@@ -397,8 +396,7 @@ describeWithApi('Structured Output - API Integration', () => {
             {
                 name: 'TaskExtractor',
                 goal: 'Extract task information',
-                model: process.env.DEFAULT_MODEL || 'gpt-4o-mini',
-                temperature: 0.1,
+                model: process.env.DEFAULT_MODEL || 'gpt-6-luna',
                 responseSchema: {
                     schema: TaskSchema,
                     name: 'task_data',
@@ -427,8 +425,7 @@ describeWithApi('Structured Output - API Integration', () => {
             {
                 name: 'ProductExtractor',
                 goal: 'Extract product information',
-                model: process.env.DEFAULT_MODEL || 'gpt-4o-mini',
-                temperature: 0.1,
+                model: process.env.DEFAULT_MODEL || 'gpt-6-luna',
                 responseSchema: {
                     schema: ProductSchema,
                     name: 'product_data',

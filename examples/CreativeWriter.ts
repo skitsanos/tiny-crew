@@ -25,7 +25,7 @@ async function runCreativeWritingExample() {
     const openai = new OpenAI({
         apiKey: apiKey,
     });
-    const baseModel = process.env.DEFAULT_MODEL || 'gpt-4o-mini';
+    const baseModel = process.env.DEFAULT_MODEL || 'gpt-6-luna';
 
     // Create output directory for story files
     const outputDir = path.join(process.cwd(), 'data');
@@ -47,7 +47,6 @@ async function runCreativeWritingExample() {
         {
             goal: `Collaboratively create a compelling ${storyGenre} short story about ${storyTheme} with well-developed plot, characters, settings, and dialogue.`,
             model: baseModel,
-            temperature: 0.7,
             metadata: {
                 projectName: 'Creative Writing Crew',
                 theme: storyTheme,
@@ -87,7 +86,6 @@ async function runCreativeWritingExample() {
                 'story_structure',
                 'narrative_arc',
             ],
-            temperature: 0.7,
             systemPrompt: `You are a master plot developer who specializes in creating engaging ${storyGenre} narratives.
     You excel at crafting compelling story arcs with interesting plot twists and satisfying resolutions.
     Focus on creating a coherent narrative structure for a story about ${storyTheme}.
@@ -109,7 +107,6 @@ async function runCreativeWritingExample() {
                 'motivation_design',
                 'character_arcs',
             ],
-            temperature: 0.7,
             systemPrompt: `You are a skilled character designer who creates memorable and realistic characters for ${storyGenre} stories.
     You excel at developing characters with depth, unique personalities, clear motivations, and compelling arcs.
     For this story about ${storyTheme}, create characters that readers will connect with emotionally.
@@ -131,7 +128,6 @@ async function runCreativeWritingExample() {
                 'environmental_descriptions',
                 'sensory_details',
             ],
-            temperature: 0.8,
             systemPrompt: dedent`
         You are an expert setting creator who builds immersive worlds for ${storyGenre} stories.
         You excel at crafting vivid locations with rich sensory details that bring settings to life.
@@ -150,7 +146,6 @@ async function runCreativeWritingExample() {
                 'Natural-sounding dialogue exchanges for key scenes that reveal character and advance the plot',
             model: baseModel,
             capabilities: ['dialogue_creation', 'voice_distinction', 'subtext'],
-            temperature: 0.8,
             systemPrompt: dedent`
         You are a talented dialogue writer who creates authentic conversations for ${storyGenre} stories.
         You excel at giving each character a distinct voice that reflects their personality and background.
@@ -174,7 +169,6 @@ async function runCreativeWritingExample() {
                 'consistency_checking',
                 'file_management',
             ],
-            temperature: 0.6,
             systemPrompt: dedent`
         You are a skilled story editor who excels at integrating various story elements into cohesive narratives.
         You take existing plot outlines, character profiles, setting descriptions, and dialogue, and weave them into a seamless ${storyGenre} story.

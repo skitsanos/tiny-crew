@@ -51,6 +51,8 @@ function createPersonaAgent(profile: PersonaProfile, client: OpenAI): Agent {
         name: profile.demographics.name,
         goal: `Act as ${profile.demographics.name} with consistent personality`,
         systemPrompt,
+        model: 'gpt-6-luna',
+        reasoningEffort: 'none', // GPT-6 takes a temperature only without reasoning
         temperature: 0.7 + (profile.personality.openness * 0.2), // Higher openness = more creative
         capabilities: profile.demographics.expertise ?? []
     }, client);

@@ -66,36 +66,31 @@ await crew.executeAllTasks();
 const topicAgent = new Agent({
     name: 'TopicResearcher',
     goal: 'Explore potential angles and gather background information',
-    capabilities: ['research', 'brainstorming'],
-    temperature: 0.7
+    capabilities: ['research', 'brainstorming']
 }, openai);
 
 const outlineAgent = new Agent({
     name: 'Outliner',
     goal: 'Structure content with logical flow and key points',
-    capabilities: ['planning', 'organization'],
-    temperature: 0.5
+    capabilities: ['planning', 'organization']
 }, openai);
 
 const writerAgent = new Agent({
     name: 'Writer',
     goal: 'Create engaging, high-quality content',
-    capabilities: ['writing', 'storytelling'],
-    temperature: 0.8
+    capabilities: ['writing', 'storytelling']
 }, openai);
 
 const editorAgent = new Agent({
     name: 'Editor',
     goal: 'Review and refine content for quality and consistency',
-    capabilities: ['editing', 'proofreading'],
-    temperature: 0.3
+    capabilities: ['editing', 'proofreading']
 }, openai);
 
 const seoAgent = new Agent({
     name: 'SEOSpecialist',
     goal: 'Optimize content for search engines',
-    capabilities: ['seo', 'keyword_analysis'],
-    temperature: 0.4
+    capabilities: ['seo', 'keyword_analysis']
 }, openai);
 ```
 
@@ -138,8 +133,7 @@ const architectAgent = new Agent({
 const implementerAgent = new Agent({
     name: 'Developer',
     goal: 'Write clean, efficient code according to specifications',
-    capabilities: ['coding', 'implementation'],
-    temperature: 0.2
+    capabilities: ['coding', 'implementation']
 }, openai, [fileWriteTool]);
 
 const testerAgent = new Agent({
@@ -236,8 +230,7 @@ await crew.executeAllTasks();
 const classifierAgent = new Agent({
     name: 'Classifier',
     goal: 'Categorize customer inquiries by type and urgency',
-    capabilities: ['classification', 'prioritization'],
-    temperature: 0.2
+    capabilities: ['classification', 'prioritization']
 }, openai);
 
 const knowledgeAgent = new Agent({
@@ -249,8 +242,7 @@ const knowledgeAgent = new Agent({
 const responseAgent = new Agent({
     name: 'ResponseCrafter',
     goal: 'Craft detailed, accurate, and empathetic responses',
-    capabilities: ['response_generation', 'communication'],
-    temperature: 0.5
+    capabilities: ['response_generation', 'communication']
 }, openai);
 
 const faqAgent = new Agent({
@@ -296,8 +288,7 @@ const marketResearchAgent = new Agent({
 const ideationAgent = new Agent({
     name: 'Ideator',
     goal: 'Generate innovative product concepts',
-    capabilities: ['ideation', 'creativity'],
-    temperature: 0.9
+    capabilities: ['ideation', 'creativity']
 }, openai);
 
 const designAgent = new Agent({
@@ -386,13 +377,15 @@ crew.addTask('Analyze competitor strengths and weaknesses');  // Analyst
 crew.addTask('Recommend differentiation strategy');  // Strategist
 ```
 
-### 4. Temperature Tuning
+### 4. Reasoning Effort
 
-Adjust temperature based on task requirements:
+Set `reasoningEffort` based on how hard the task is. Lower effort is faster and cheaper:
 
-- **Low (0.2-0.4):** Factual tasks, coding, analysis
-- **Medium (0.5-0.6):** General writing, summarization
-- **High (0.7-0.9):** Creative tasks, brainstorming
+- **`none` or `low`:** Classification, extraction, translation
+- **`medium`:** General writing, summarization
+- **`high`:** Coding, analysis, planning
+
+GPT-6 models reject `temperature` while they reason. `gpt-6-luna` and `gpt-6.1-terra` accept it with `reasoningEffort: 'none'`.
 
 ## See Also
 
