@@ -202,7 +202,7 @@ const fileWriter = new FileWriteTool({
 });
 ```
 
-Files outside `basePath` are refused, including those reached through a symbolic link.
+Files outside `basePath` are refused, including those reached through a symbolic link. The model is told which file types are allowed, and why a file is refused.
 
 ### WebScrapeTool
 

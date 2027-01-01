@@ -109,3 +109,27 @@ describe('factory defaults', () => {
         expect(requests.map((r) => r.model)).toEqual(['translator', 'mini']);
     });
 });
+
+describe('text that cannot be processed', () => {
+    const tool = new TextPromptTool(
+        { name: 'T', description: 'd', promptTemplate: '{text}' },
+        scriptedClient([textResponse('ok')]).client,
+    );
+
+    it.each([{}, { text: '' }, { text: 7 }])(
+        'is explained for %j',
+        async (args: any) => {
+            const reason = 'text must be a string that is not empty';
+
+            expect(tool.validateInput(args)).toBe(false);
+            expect(tool.explainInvalidInput(args)).toBe(reason);
+            await expect(tool.use(args)).rejects.toThrow(
+                `Invalid arguments for T: ${reason}`,
+            );
+        },
+    );
+
+    it('leaves valid text alone', () => {
+        expect(tool.explainInvalidInput({ text: 'x' })).toBeUndefined();
+    });
+});

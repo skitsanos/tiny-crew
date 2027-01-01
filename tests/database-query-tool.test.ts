@@ -54,7 +54,27 @@ describe('DatabaseQueryTool', () => {
     it.each(['', '  ', 7])('refuses %p as a query', async (query) => {
         const { output } = await askAgent(new DatabaseQueryTool(shop()), query);
 
-        expect(output.error).toContain('Invalid arguments');
+        expect(output.error).toBe(
+            'Invalid arguments for tool DatabaseQuery: query must be a string that is not empty',
+        );
+    });
+
+    it('gives no wrong reason when a subclass is stricter', async () => {
+        class SelectOnly extends DatabaseQueryTool {
+            override validateInput(args: { query?: unknown }) {
+                return (
+                    super.validateInput(args) &&
+                    String(args.query).startsWith('SELECT')
+                );
+            }
+        }
+
+        const { output } = await askAgent(
+            new SelectOnly(shop()),
+            'DELETE FROM products',
+        );
+
+        expect(output.error).toBe('Invalid arguments for tool DatabaseQuery');
     });
 
     it('can describe the tables to the model', async () => {
