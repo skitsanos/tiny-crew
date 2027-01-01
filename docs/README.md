@@ -154,6 +154,12 @@ for (const outcome of await crew.executeAllTasks()) {
 }
 ```
 
+A task also fails when:
+- **The model refuses to answer.** The error is a `RefusalError`, with the model's explanation in `refusal`.
+- **The answer is cut short and useless**, because it has no text or should have matched a `responseSchema`. This usually means that `maxTokens` is too low.
+
+Other answers that are cut short are returned, and a warning is logged. The same rules apply to `achieveCrewGoal()` and `provideFinalResponse()`, which reject instead.
+
 ### Events
 
 | Event | Description |
@@ -233,6 +239,7 @@ Test files:
 - `tests/agent-summarization.test.ts` - Summarization tests
 - `tests/conversation-summary.test.ts` - Summaries while messages keep arriving
 - `tests/agent-tools.test.ts` - Tool rounds, strict schemas, failures, and model choice
+- `tests/failed-answers.test.ts` - Refusals and answers that were cut short
 - `tests/api-retries.test.ts` - Retries of failed API requests
 - `tests/message-bus.test.ts` - Request/reply and handler delivery
 - `tests/crew.test.ts` - Task outcomes, memory, and what agents get to see

@@ -248,6 +248,8 @@ agent.on(AgentEvent.TASK_FAILED, (data) => {
 });
 ```
 
+A refusal is an error too (`RefusalError`). Text that arrived before the error has already been yielded.
+
 ## History Management
 
 The `chatStream()` method automatically manages conversation history:

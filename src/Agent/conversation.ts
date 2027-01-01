@@ -141,16 +141,20 @@ export async function summarizeConversation(
     try {
         // The agent's generation options are left out: they are meant for its
         // own model, and the summarization model may reject them
-        const summary = await requestText(params.client, {
-            model: params.model,
-            input: [
-                buildMessage(
-                    'system',
-                    'You are a helpful assistant that creates concise conversation summaries.',
-                ),
-                buildMessage('user', prompt),
-            ],
-        });
+        const summary = await requestText(
+            params.client,
+            {
+                model: params.model,
+                input: [
+                    buildMessage(
+                        'system',
+                        'You are a helpful assistant that creates concise conversation summaries.',
+                    ),
+                    buildMessage('user', prompt),
+                ],
+            },
+            logger,
+        );
 
         if (!summary) {
             return unchanged;

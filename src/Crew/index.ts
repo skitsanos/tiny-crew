@@ -484,11 +484,15 @@ export class Crew extends EventEmitter {
             agents: buildAgentDescriptions(agents, this.agentPerformance),
         });
 
-        const answer = await requestText(this.client, {
-            model: this.modelRouter.getModel('agent_selection'),
-            input: [{ role: 'user', content: prompt }],
-            ...this.generationParams,
-        });
+        const answer = await requestText(
+            this.client,
+            {
+                model: this.modelRouter.getModel('agent_selection'),
+                input: [{ role: 'user', content: prompt }],
+                ...this.generationParams,
+            },
+            this.logger,
+        );
         return findAgentByAnswer(agents, answer);
     }
 
@@ -674,6 +678,7 @@ export class Crew extends EventEmitter {
             crewId: this.id,
             goal: this.goal,
             generationParams: this.generationParams,
+            logger: this.logger,
         };
     }
 }

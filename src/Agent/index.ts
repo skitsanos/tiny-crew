@@ -17,9 +17,12 @@ import Logger from '../utils/logger';
 import {
     assertResponseSucceeded,
     buildMessage,
+    cutShortError,
     extractTextFromResponse,
     generationParams,
+    incompleteReason,
     toResponseInputItem,
+    warnCutShort,
 } from '../utils/responseHelpers';
 import {
     type AgentConfig,
@@ -56,6 +59,8 @@ interface Turn {
     text: string;
     toolCalls: ExtractedToolCall[];
     responseId?: string;
+    /** Why the response was cut short, if it was */
+    incompleteReason?: string;
 }
 
 interface TaskOutput {
@@ -622,6 +627,13 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
                 : await this.requestTurn(request);
 
             if (turn.toolCalls.length === 0 || round >= this.maxToolRounds) {
+                // Half of a JSON document is no use either
+                if (
+                    turn.incompleteReason &&
+                    (!turn.text || this.responseSchema)
+                ) {
+                    throw cutShortError(turn.incompleteReason);
+                }
                 if (!turn.text) {
                     this.logger.warn('The model returned no text');
                 }
@@ -685,6 +697,7 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
             text: extractTextFromResponse(response),
             toolCalls: extractToolCalls(response.output ?? []),
             responseId: response.id,
+            incompleteReason: incompleteReason(response),
         };
     }
 
@@ -694,9 +707,8 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
         this.logger.debug('Request:', request);
         const response = await this.client.responses.create(request);
         assertResponseSucceeded(response);
-        if (response.status === 'incomplete') {
-            this.warnIncomplete(response.incomplete_details?.reason);
-        }
+        const reason = incompleteReason(response);
+        if (reason) warnCutShort(this.logger, reason);
         return response;
     }
 
@@ -731,18 +743,15 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
             yield chunk;
         }
         if (state.incompleteReason) {
-            this.warnIncomplete(state.incompleteReason);
+            warnCutShort(this.logger, state.incompleteReason);
         }
 
         return {
             text: state.fullText,
             toolCalls: state.toolCalls,
             responseId: state.responseId,
+            incompleteReason: state.incompleteReason,
         };
-    }
-
-    private warnIncomplete(reason = 'unknown'): void {
-        this.logger.warn(`The response was cut short (reason: ${reason})`);
     }
 
     /** Run tool calls in order, returning the items that report their outputs */
