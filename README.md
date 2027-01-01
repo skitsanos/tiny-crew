@@ -91,6 +91,7 @@ Full documentation is available in the [docs/](./docs/) folder:
 | [Multi-Model Routing](./docs/multi-model-routing.md) | Cost optimization with model routing |
 | [Conversation History](./docs/conversation-history.md) | Multi-turn conversations and summarization |
 | [Response Streaming](./docs/streaming.md) | Real-time response streaming |
+| [Cancellation and Time Limits](./docs/running-tasks.md) | Stopping tasks and limiting how long tools may take |
 | [Agent Messaging](./docs/agent-messaging.md) | Agent-to-agent communication |
 | [Structured Output](./docs/structured-output.md) | Type-safe JSON responses with Zod schemas |
 | [Memory Tools](./docs/memory-tools.md) | Design for agent-managed memory (not implemented) |

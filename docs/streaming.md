@@ -265,7 +265,7 @@ for await (const chunk of agent.chatStream('What did I just say?')) { /* ... */ 
 console.log(agent.getHistoryLength()); // 4 messages
 ```
 
-If the stream fails or you stop reading it before the `done` chunk, the unanswered message is removed from the history again.
+If the stream fails, you [cancel it](./running-tasks.md) or you stop reading it before the `done` chunk, the unanswered message is removed from the history again.
 
 ## Best Practices
 

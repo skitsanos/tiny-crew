@@ -21,6 +21,7 @@ export interface SummarizeParams {
     client: OpenAI;
     model: string;
     logger: Logger;
+    signal?: AbortSignal;
 }
 
 export interface SummarizeResult {
@@ -101,6 +102,7 @@ function rebuildHistory(
 /**
  * Summarize older conversation history, keeping the most recent messages.
  * Pure with respect to Agent state: returns the result for the caller to apply.
+ * Only rejects when it is cancelled.
  */
 export async function summarizeConversation(
     params: SummarizeParams,
@@ -154,6 +156,7 @@ export async function summarizeConversation(
                 ],
             },
             logger,
+            params.signal,
         );
 
         if (!summary) {
@@ -180,6 +183,7 @@ export async function summarizeConversation(
             previousLength: history.length,
         };
     } catch (error) {
+        params.signal?.throwIfAborted();
         logger.error('Error during summarization:', error);
         // Fall back to simple trimming if summarization fails
         return {

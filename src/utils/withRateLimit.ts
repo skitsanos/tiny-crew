@@ -38,6 +38,7 @@ function wrapApiMethod(
         return rateLimiter.execute(
             () => fn.apply(thisArg, args),
             estimatedTokens,
+            args[1]?.signal,
         );
     };
 }

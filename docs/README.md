@@ -12,6 +12,7 @@ Welcome to the TinyCrew documentation. TinyCrew is a TypeScript framework for bu
 | [Multi-Model Routing](./multi-model-routing.md) | Cost optimization with model routing |
 | [Conversation History](./conversation-history.md) | Multi-turn conversations and summarization |
 | [Response Streaming](./streaming.md) | Real-time response streaming |
+| [Cancellation and Time Limits](./running-tasks.md) | Stopping tasks and limiting how long tools may take |
 | [Agent Messaging](./agent-messaging.md) | Agent-to-agent communication |
 | [Structured Output](./structured-output.md) | Type-safe JSON responses with Zod schemas |
 | [Memory Tools](./memory-tools.md) | Design for agent-managed memory (not implemented) |
@@ -62,18 +63,21 @@ Extensions that allow agents to interact with external services, files, and APIs
 
 | Method | Description |
 |--------|-------------|
-| `chat(message, context?)` | Send a message and get a response with auto-history |
-| `chatStream(message, context?, onChunk?)` | Stream a response with auto-history |
-| `performTask(description, context?, history?)` | Execute a task |
-| `performTaskStream(description, context?, history?)` | Stream a task response |
+| `chat(message, context?, options?)` | Send a message and get a response with auto-history |
+| `chatStream(message, context?, onChunk?, options?)` | Stream a response with auto-history |
+| `performTask(description, context?, history?, options?)` | Execute a task |
+| `performTaskStream(description, context?, history?, options?)` | Stream a task response |
+| `reflect(taskId, options?)` | Let the agent review how it did a completed task |
 | `getHistory()` | Get conversation history |
 | `clearHistory()` | Clear conversation history |
-| `summarizeHistory(keepRecentCount?)` | Summarize old messages to reduce context |
+| `summarizeHistory(keepRecentCount?, options?)` | Summarize old messages to reduce context |
 | `getConversationSummary()` | Get the current conversation summary |
 | `estimateHistoryTokens()` | Estimate token count of history |
 | `connectToMessageBus(bus)` | Connect to message bus |
 | `sendMessage(to, content, options?)` | Send message to another agent |
 | `onMessage(handler)` | Register message handler |
+
+Except for `sendMessage()`, `options` can have a `signal` that [cancels the work](./running-tasks.md).
 
 ### Events
 
@@ -111,6 +115,7 @@ interface AgentConfig {
     capabilities?: string[];         // Agent capabilities
     maxToolRounds?: number;          // Tool call rounds before a final answer (default: 10)
     maxToolOutputChars?: number;     // Longer tool outputs are cut (default: 100000)
+    toolTimeoutMs?: number;          // Time limit for each tool call (default: none)
     preferredModel?: string;         // Override model for this agent
     responseSchema?: {               // Structured output with Zod schema
         schema: ZodSchema;           // Zod schema for response validation
@@ -129,11 +134,13 @@ interface AgentConfig {
 |--------|-------------|
 | `addAgent(agent)` | Add an agent to the crew |
 | `addTask(description)` | Add a task to the queue |
-| `assignTask(description)` | Run one task now and return its result; rejects if it fails |
-| `executeAllTasks()` | Execute all tasks sequentially and return their outcomes |
-| `executeTasksInParallel()` | Execute tasks in parallel and return their outcomes |
-| `achieveCrewGoal()` | Generate final summary |
-| `provideFinalResponse(prompt)` | Generate custom final response |
+| `assignTask(description, options?)` | Run one task now and return its result; rejects if it fails |
+| `executeAllTasks(options?)` | Execute all tasks sequentially and return their outcomes |
+| `executeTasksInParallel(options?)` | Execute tasks in parallel and return their outcomes |
+| `achieveCrewGoal(options?)` | Generate final summary |
+| `provideFinalResponse(prompt?, options?)` | Generate custom final response |
+
+`options` can have a `signal` that [cancels the work](./running-tasks.md#crews).
 
 ### How a Task Finds Its Agent
 

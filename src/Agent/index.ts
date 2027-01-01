@@ -11,6 +11,7 @@ import type {
 } from 'openai/resources/responses/responses';
 
 import type { ModelRouter } from '../ModelRouter';
+import { abortable, abortableItems, withTimeLimit } from '../utils/abort';
 import { toError } from '../utils/errors';
 import { FALLBACK_MODEL } from '../utils/fallbackModel';
 import Logger from '../utils/logger';
@@ -32,6 +33,7 @@ import {
     type LlmConfig,
     type MessageHandler,
     type ModelPurpose,
+    type RunOptions,
     type StreamChunk,
     type Task,
     type TaskError,
@@ -63,6 +65,12 @@ interface Turn {
     responseId?: string;
     /** Why the response was cut short, if it was */
     incompleteReason?: string;
+}
+
+/** How a task is run, as opposed to what it is about */
+interface RunMode {
+    streaming: boolean;
+    signal?: AbortSignal;
 }
 
 interface TaskOutput {
@@ -110,6 +118,7 @@ export class Agent extends EventEmitter {
     private readonly preferredModel?: string;
     private readonly maxToolRounds: number;
     private readonly maxToolOutputChars: number;
+    private readonly toolTimeoutMs: number;
     private readonly responseSchema?: { schema: any; name: string };
 
     /** Conversation history + summarization (multi-turn chats) */
@@ -134,6 +143,7 @@ export class Agent extends EventEmitter {
         this.maxToolRounds = config.maxToolRounds ?? DEFAULT_MAX_TOOL_ROUNDS;
         this.maxToolOutputChars =
             config.maxToolOutputChars ?? DEFAULT_MAX_TOOL_OUTPUT_CHARS;
+        this.toolTimeoutMs = config.toolTimeoutMs ?? 0;
         this.responseSchema = config.responseSchema;
         this.llmConfig = {
             model: config.model || process.env.DEFAULT_MODEL || FALLBACK_MODEL,
@@ -160,7 +170,7 @@ export class Agent extends EventEmitter {
             autoManageHistory: config.autoManageHistory ?? true,
             enableSummarization: config.enableSummarization ?? false,
             summarizationThreshold: config.summarizationThreshold ?? 3000,
-            summarize: (history, existingSummary, keepRecentCount) =>
+            summarize: (history, existingSummary, keepRecentCount, signal) =>
                 summarizeConversation({
                     history,
                     existingSummary,
@@ -170,6 +180,7 @@ export class Agent extends EventEmitter {
                         summarizationModel ||
                         this.getModelForPurpose('summarization'),
                     logger: this.logger,
+                    signal,
                 }),
         });
 
@@ -342,10 +353,14 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
      * Summarize older conversation history to reduce context size while preserving key information.
      *
      * @param keepRecentCount - Number of recent messages to keep without summarizing (default: 10)
+     * @param options - Lets you cancel it, which leaves the history as it is
      * @returns The generated summary
      */
-    async summarizeHistory(keepRecentCount: number = 10): Promise<string> {
-        return this.conversation.summarize(keepRecentCount);
+    async summarizeHistory(
+        keepRecentCount: number = 10,
+        options: RunOptions = {},
+    ): Promise<string> {
+        return this.conversation.summarize(keepRecentCount, options.signal);
     }
 
     /**
@@ -375,29 +390,47 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
      *
      * @param message - The user message
      * @param context - Optional additional context to include
+     * @param options - Lets you cancel it, which leaves no trace in the history
      * @returns The agent's response
      */
-    async chat(message: string, context: string = ''): Promise<string> {
+    async chat(
+        message: string,
+        context: string = '',
+        options: RunOptions = {},
+    ): Promise<string> {
         const userMessage: ConversationMessage = {
             role: 'user',
             content: message,
         };
-        await this.conversation.add(userMessage);
 
         let response: string;
         try {
+            await this.conversation.add(userMessage, options.signal);
             response = await this.performTask(
                 message,
                 context,
                 this.conversation.historyBefore(userMessage),
+                options,
             );
         } catch (error) {
             this.conversation.remove(userMessage);
             throw error;
         }
 
-        await this.conversation.add({ role: 'assistant', content: response });
+        await this.rememberAnswer(response, options.signal);
         return response;
+    }
+
+    /** Cancelling this only keeps the history from being shortened right now */
+    private async rememberAnswer(
+        content: string,
+        signal?: AbortSignal,
+    ): Promise<void> {
+        try {
+            await this.conversation.add({ role: 'assistant', content }, signal);
+        } catch (error) {
+            if (!signal?.aborted) throw error;
+        }
     }
 
     /**
@@ -417,6 +450,7 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
      * @param message - The user message
      * @param context - Optional additional context to include
      * @param onChunk - Optional observer, called before each chunk is yielded
+     * @param options - Lets you cancel it, also while the model is silent
      * @yields StreamChunk objects containing text fragments and completion status
      * @returns The complete response text after iteration completes
      *
@@ -435,26 +469,27 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
         message: string,
         context: string = '',
         onChunk?: (chunk: StreamChunk) => void,
+        options: RunOptions = {},
     ): AsyncGenerator<StreamChunk, string, unknown> {
         const userMessage: ConversationMessage = {
             role: 'user',
             content: message,
         };
-        await this.conversation.add(userMessage);
 
         let answered = false;
         try {
+            await this.conversation.add(userMessage, options.signal);
             const { text } = yield* observe(
                 this.runTask(
                     message,
                     context,
                     this.conversation.historyBefore(userMessage),
-                    true,
+                    { streaming: true, signal: options.signal },
                 ),
                 onChunk,
             );
             answered = true;
-            await this.conversation.add({ role: 'assistant', content: text });
+            await this.rememberAnswer(text, options.signal);
 
             const done: StreamChunk = { type: 'done', isComplete: true };
             onChunk?.(done);
@@ -472,18 +507,20 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
      * @param taskDescription - The task to perform
      * @param memoryContext - Pre-built context string from MemoryStore.buildContext()
      * @param chatHistory - Previous conversation messages
+     * @param options - Lets you cancel the task
      * @yields StreamChunk objects containing text fragments, tool info, and completion status
      */
     async *performTaskStream(
         taskDescription: string,
         memoryContext: string = '',
         chatHistory: ConversationMessage[] = [],
+        options: RunOptions = {},
     ): AsyncGenerator<StreamChunk, string, unknown> {
         const { text } = yield* this.runTask(
             taskDescription,
             memoryContext,
             chatHistory,
-            true,
+            { streaming: true, signal: options.signal },
         );
         yield { type: 'done', isComplete: true };
         return text;
@@ -497,8 +534,9 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
         taskDescription: string,
         memoryContext: string,
         chatHistory: ConversationMessage[],
-        streaming: boolean,
+        mode: RunMode,
     ): AsyncGenerator<StreamChunk, TaskOutput, unknown> {
+        const { streaming, signal } = mode;
         const task = this.createTask(taskDescription);
         this.updateTaskStatus(task.id, TaskStatus.IN_PROGRESS);
 
@@ -521,7 +559,7 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
                     memoryContext,
                     chatHistory,
                 ),
-                streaming,
+                mode,
             );
             settled = true;
             this.completeTask(task, output, streaming);
@@ -530,7 +568,7 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
             // A throwing event listener must not turn a finished task around
             if (!settled) {
                 settled = true;
-                this.failTask(task, toError(error));
+                this.failTask(task, toError(error), signal?.aborted);
             }
             throw error;
         } finally {
@@ -538,6 +576,7 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
                 this.failTask(
                     task,
                     new Error('The stream was closed before the task finished'),
+                    true,
                 );
             }
         }
@@ -577,7 +616,7 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
         this.emit(AgentEvent.TASK_COMPLETED, taskResult);
     }
 
-    private failTask(task: Task, error: Error): void {
+    private failTask(task: Task, error: Error, cancelled = false): void {
         this.updateTaskStatus(task.id, TaskStatus.FAILED, undefined, error);
 
         const taskError: TaskError = {
@@ -588,6 +627,7 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
             metadata: {
                 taskId: task.id,
                 model: this.getModelForPurpose('task_execution'),
+                ...(cancelled ? { cancelled } : {}),
             },
         };
         this.emit(AgentEvent.TASK_FAILED, taskError);
@@ -619,7 +659,7 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
      */
     private async *runToolLoop(
         conversation: ResponseInputItem[],
-        streaming: boolean,
+        { streaming, signal }: RunMode,
     ): AsyncGenerator<StreamChunk, TaskOutput, unknown> {
         const toolsUsed: string[] = [];
         let input = conversation;
@@ -628,8 +668,8 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
         for (let round = 0; ; round++) {
             const request = this.buildRequest(input, round, previousResponseId);
             const turn = streaming
-                ? yield* this.streamTurn(request)
-                : await this.requestTurn(request);
+                ? yield* this.streamTurn(request, signal)
+                : await this.requestTurn(request, signal);
 
             if (turn.toolCalls.length === 0 || round >= this.maxToolRounds) {
                 // Half of a JSON document is no use either
@@ -651,7 +691,7 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
 
             // previous_response_id keeps the conversation and the calls on the
             // API side, so only the outputs need to be sent.
-            input = yield* this.runToolCalls(turn.toolCalls);
+            input = yield* this.runToolCalls(turn.toolCalls, signal);
             toolsUsed.push(...turn.toolCalls.map((call) => call.name));
             previousResponseId = turn.responseId;
         }
@@ -696,8 +736,9 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
     /** Get a complete response */
     private async requestTurn(
         request: ResponseCreateParamsNonStreaming,
+        signal?: AbortSignal,
     ): Promise<Turn> {
-        const response = await this.createResponse(request);
+        const response = await this.createResponse(request, signal);
         return {
             text: extractTextFromResponse(response),
             toolCalls: extractToolCalls(response.output ?? []),
@@ -708,9 +749,12 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
 
     private async createResponse(
         request: ResponseCreateParamsNonStreaming,
+        signal?: AbortSignal,
     ): Promise<Response> {
         this.logger.debug('Request:', request);
-        const response = await this.client.responses.create(request);
+        const response = await abortable(signal, () =>
+            this.client.responses.create(request, { signal }),
+        );
         assertResponseSucceeded(response);
         const reason = incompleteReason(response);
         if (reason) warnCutShort(this.logger, reason);
@@ -720,15 +764,18 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
     /** Get a response as a stream, yielding its text as it arrives */
     private async *streamTurn(
         request: ResponseCreateParamsNonStreaming,
+        signal?: AbortSignal,
     ): AsyncGenerator<StreamChunk, Turn, unknown> {
         this.logger.debug('Streaming request:', request);
-        const stream = await this.client.responses.create({
-            ...request,
-            stream: true,
-        });
+        const stream = await abortable(signal, () =>
+            this.client.responses.create(
+                { ...request, stream: true },
+                { signal },
+            ),
+        );
 
         const state = createStreamState();
-        for await (const event of stream) {
+        for await (const event of abortableItems(signal, stream)) {
             if (event.type !== 'response.output_text.delta') {
                 accumulateStreamEvent(event, state);
                 continue;
@@ -762,6 +809,7 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
     /** Run tool calls in order, returning the items that report their outputs */
     private async *runToolCalls(
         toolCalls: ExtractedToolCall[],
+        signal?: AbortSignal,
     ): AsyncGenerator<StreamChunk, ResponseInputItem[], unknown> {
         const outputs: ResponseInputItem[] = [];
         for (const call of toolCalls) {
@@ -773,7 +821,7 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
             };
 
             const output = limitToolOutput(
-                await this.runToolCall(call),
+                await this.runToolCall(call, signal),
                 this.maxToolOutputChars,
             );
             outputs.push({
@@ -797,7 +845,10 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
      * Run a single tool call. Failures are reported to the model as the call's
      * output, so that it can correct itself.
      */
-    private async runToolCall(call: ExtractedToolCall): Promise<string> {
+    private async runToolCall(
+        call: ExtractedToolCall,
+        signal?: AbortSignal,
+    ): Promise<string> {
         const parsed = parseToolArguments(call.arguments);
         if (!parsed.success) {
             this.logger.error(
@@ -811,12 +862,17 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
         }
 
         try {
-            const result = await this.executeTool(call.name, parsed.args);
+            const result = await this.executeTool(
+                call.name,
+                parsed.args,
+                signal,
+            );
             // stringify() returns undefined for tools that return nothing
             return typeof result === 'string'
                 ? result
                 : (JSON.stringify(result) ?? 'null');
         } catch (error) {
+            signal?.throwIfAborted();
             return JSON.stringify({ error: toError(error).message });
         }
     }
@@ -993,6 +1049,10 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
      * Handle task error event
      */
     private handleTaskError(error: TaskError): void {
+        if (error.metadata?.cancelled) {
+            this.logger.info(`Task cancelled: ${error.task}`);
+            return;
+        }
         this.logger.error(`Task failed: ${error.task}`, error.error);
     }
 
@@ -1052,7 +1112,11 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
     /**
      * Execute a tool by name with provided arguments
      */
-    private async executeTool(toolName: string, args: any): Promise<any> {
+    private async executeTool(
+        toolName: string,
+        args: any,
+        signal?: AbortSignal,
+    ): Promise<any> {
         const tool = this.tools.get(toolName);
 
         if (!tool) {
@@ -1061,14 +1125,22 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
 
         this.logger.debug(`Executing tool ${toolName} with args:`, args);
 
-        // Validate input if the tool has a validator
-        if (tool.validateInput && !(await tool.validateInput(args))) {
-            throw new Error(`Invalid arguments for tool ${toolName}`);
-        }
-
-        // Execute the tool
+        const limit = {
+            parent: signal,
+            ms: this.toolTimeoutMs,
+            error: () =>
+                new Error(
+                    `${toolName} did not finish within ${this.toolTimeoutMs / 1000} seconds`,
+                ),
+        };
         try {
-            const result = await tool.use(args);
+            const result = await withTimeLimit(limit, async (toolSignal) => {
+                if (tool.validateInput && !(await tool.validateInput(args))) {
+                    throw new Error(`Invalid arguments for tool ${toolName}`);
+                }
+                toolSignal.throwIfAborted();
+                return tool.use(args, { signal: toolSignal });
+            });
             this.emit(AgentEvent.TOOL_USED, {
                 agent: this.name,
                 tool: toolName,
@@ -1078,7 +1150,9 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
             });
             return result;
         } catch (error) {
-            this.logger.error(`Error executing tool ${toolName}:`, error);
+            if (!signal?.aborted) {
+                this.logger.error(`Error executing tool ${toolName}:`, error);
+            }
             throw error;
         }
     }
@@ -1088,18 +1162,18 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
      * @param taskDescription - The task to perform
      * @param memoryContext - Pre-built context string from MemoryStore.buildContext()
      * @param chatHistory - Previous conversation messages
+     * @param options - Lets you cancel the task
      */
     async performTask(
         taskDescription: string,
         memoryContext: string = '',
         chatHistory: ConversationMessage[] = [],
+        options: RunOptions = {},
     ): Promise<string> {
-        const run = this.runTask(
-            taskDescription,
-            memoryContext,
-            chatHistory,
-            false,
-        );
+        const run = this.runTask(taskDescription, memoryContext, chatHistory, {
+            streaming: false,
+            signal: options.signal,
+        });
         let next = await run.next();
         while (!next.done) next = await run.next();
         return next.value.text;
@@ -1108,7 +1182,7 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
     /**
      * Perform a reflection on a completed task to improve future performance
      */
-    async reflect(taskId: string): Promise<string> {
+    async reflect(taskId: string, options: RunOptions = {}): Promise<string> {
         const task = this.taskHistory.get(taskId);
         if (!task) {
             throw new Error(`Task with ID ${taskId} not found`);
@@ -1131,14 +1205,17 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
         `;
 
         try {
-            const reflection = await this.createResponse({
-                model: this.getModelForPurpose('reflection'),
-                input: [
-                    buildMessage('system', this.systemPrompt),
-                    buildMessage('user', reflectionPrompt),
-                ],
-                ...generationParams(this.llmConfig),
-            });
+            const reflection = await this.createResponse(
+                {
+                    model: this.getModelForPurpose('reflection'),
+                    input: [
+                        buildMessage('system', this.systemPrompt),
+                        buildMessage('user', reflectionPrompt),
+                    ],
+                    ...generationParams(this.llmConfig),
+                },
+                options.signal,
+            );
 
             const reflectionContent =
                 extractTextFromResponse(reflection) ||
@@ -1152,7 +1229,9 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
 
             return reflectionContent;
         } catch (error) {
-            this.logger.error(`Error during reflection: ${error}`);
+            if (!options.signal?.aborted) {
+                this.logger.error(`Error during reflection: ${error}`);
+            }
             throw error;
         }
     }

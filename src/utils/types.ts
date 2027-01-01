@@ -67,6 +67,15 @@ export interface Task {
 export type ReasoningEffort =
     'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
 
+/** Options for a single piece of work, such as one task */
+export interface RunOptions {
+    /**
+     * Cancels the work when it aborts: it then rejects with the signal's
+     * reason. Use `AbortSignal.timeout()` for a time limit.
+     */
+    signal?: AbortSignal;
+}
+
 // Agent configuration interfaces
 export interface AgentConfig {
     name: string;
@@ -98,6 +107,11 @@ export interface AgentConfig {
      * tokens of English text)
      */
     maxToolOutputChars?: number;
+    /**
+     * How long a tool may take, in milliseconds. The model is told when a tool
+     * takes longer, and the signal in its context aborts. Default: no limit
+     */
+    toolTimeoutMs?: number;
     metadata?: Record<string, any>;
     /** Preferred model for task execution (overrides ModelRouter for this agent) */
     preferredModel?: string;
@@ -173,11 +187,18 @@ export interface ToolSchema {
     };
 }
 
+/** What an agent passes to a tool along with the arguments */
+export interface ToolContext {
+    /** Aborts when nobody waits for the tool's result any longer */
+    signal: AbortSignal;
+}
+
 export interface Tool {
     name: string;
     description: string;
     schema: ToolSchema;
-    use: (args: any) => Promise<any>;
+    /** The context is missing when the tool is not called by an agent */
+    use: (args: any, context?: ToolContext) => Promise<any>;
     validateInput?: (args: any) => boolean | Promise<boolean>;
     getCapabilities?: () => string[];
     annotateResult?: (result: any) => ToolResultMetadata;

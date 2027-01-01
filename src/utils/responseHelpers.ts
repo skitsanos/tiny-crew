@@ -13,6 +13,7 @@ import type {
     ResponseOutputMessage,
 } from 'openai/resources/responses/responses';
 
+import { abortable } from './abort';
 import { RefusalError } from './errors';
 import type Logger from './logger';
 import type { ConversationMessage, LlmConfig } from './types';
@@ -158,8 +159,11 @@ export async function requestText(
     client: OpenAI,
     request: ResponseCreateParamsNonStreaming,
     logger: Logger,
+    signal?: AbortSignal,
 ): Promise<string> {
-    const response = await client.responses.create(request);
+    const response = await abortable(signal, () =>
+        client.responses.create(request, { signal }),
+    );
     assertResponseSucceeded(response);
 
     const text = extractTextFromResponse(response);

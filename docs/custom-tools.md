@@ -11,7 +11,7 @@ interface Tool {
     name: string;
     description: string;
     schema: ToolSchema;
-    use(args: any): Promise<any>;
+    use(args: any, context?: ToolContext): Promise<any>;
 
     // Optional
     validateInput?(args: any): boolean | Promise<boolean>;
@@ -95,6 +95,23 @@ export class WeatherTool implements Tool {
     }
 }
 ```
+
+## Cancellation
+
+Agents pass a `context` with a `signal` to `use()`. It aborts when the [task is cancelled or the tool takes too long](./running-tasks.md). The agent stops waiting at that moment, but your code keeps running unless it uses the signal. Most APIs accept one:
+
+```typescript
+public async use(args: { url: string }, context?: ToolContext): Promise<any> {
+    const response = await fetch(args.url, { signal: context?.signal });
+    const data = await response.json();
+
+    // Before anything that cannot be undone
+    context?.signal.throwIfAborted();
+    return this.save(data);
+}
+```
+
+There is no context when you call a tool yourself without one.
 
 ## Tool Schema Requirements
 

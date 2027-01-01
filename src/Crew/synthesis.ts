@@ -30,6 +30,7 @@ export interface SynthesisDeps {
     /** Optional generation params (temperature/max_output_tokens/reasoning) */
     generationParams: GenerationParams;
     logger: Logger;
+    signal?: AbortSignal;
 }
 
 /** Concatenate all stored task results into a prompt-ready block */
@@ -78,6 +79,7 @@ export async function generateFinalResponse(
             ...deps.generationParams,
         },
         deps.logger,
+        deps.signal,
     );
 }
 
@@ -101,5 +103,6 @@ export async function generateGoalSummary(
             ...deps.generationParams,
         },
         deps.logger,
+        deps.signal,
     );
 }
