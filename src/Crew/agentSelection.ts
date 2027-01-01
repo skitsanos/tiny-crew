@@ -69,43 +69,70 @@ const STOP_WORDS = new Set([
 export function extractTaskKeywords(task: string): string[] {
     return task
         .toLowerCase()
-        .replace(/[^\w\s]/g, ' ')
+        .replace(/[^\p{L}\p{M}\p{N}_\s]/gu, ' ')
         .split(/\s+/)
         .filter((word) => word.length > 2 && !STOP_WORDS.has(word));
 }
 
-/** True when a keyword and a candidate string overlap in either direction */
-function overlaps(candidate: string, keyword: string): boolean {
-    return candidate.includes(keyword) || keyword.includes(candidate);
+/** Lowercase words of a name such as "FileWrite", plus the name as a whole */
+function nameWords(name: string): string[] {
+    const words = name
+        .replace(/(\p{Ll}|\p{N})(\p{Lu})/gu, '$1 $2')
+        .replace(/(\p{Lu})(\p{Lu}\p{Ll})/gu, '$1 $2')
+        .toLowerCase()
+        .split(/[^\p{L}\p{M}\p{N}]+/u)
+        .filter(Boolean);
+    return [name.toLowerCase(), ...words];
 }
 
-/** Capability matching (strongest signal): +10 per matched keyword */
+/** The word itself and what it may be a form of: "writing" -> "write" */
+function baseForms(word: string): string[] {
+    const forms = [word];
+    const verb = word.match(/^(.+)(?:ing|ed)$/)?.[1];
+    if (verb) forms.push(verb, `${verb}e`, verb.replace(/(.)\1$/, '$1'));
+
+    if (/ie[sd]$/.test(word)) forms.push(`${word.slice(0, -3)}y`);
+    else if (/(?:s|x|z|ch|sh|o)es$/.test(word)) forms.push(word.slice(0, -2));
+    if (/[^s]s$/.test(word)) forms.push(word.slice(0, -1));
+
+    return forms.filter((form) => form === word || form.length > 2);
+}
+
+/** Whether two words are the same, apart from endings like -s, -ed and -ing */
+function isSameWord(a: string, b: string): boolean {
+    const forms = baseForms(a);
+    return baseForms(b).some((form) => forms.includes(form));
+}
+
+/**
+ * Capability matching (strongest signal): +10 per matched keyword. Compares
+ * whole words, because a wrong match keeps the model from being asked.
+ */
 function scoreCapabilities(capabilities: string[], keywords: string[]): number {
-    let score = 0;
-    for (const keyword of keywords) {
-        if (capabilities.some((cap) => overlaps(cap, keyword))) {
-            score += 10;
-        }
-    }
-    return score;
+    const words = capabilities.flatMap(nameWords);
+    const matches = keywords.filter((keyword) =>
+        words.some((word) => isSameWord(word, keyword)),
+    );
+    return matches.length * 10;
 }
 
-/** Tool matching: direct name overlap plus a few intent-based hints */
+/** Tool matching: words of the tool names plus a few intent-based hints */
 function scoreTools(toolNames: string[], keywords: string[]): number {
+    const words = toolNames.flatMap(nameWords);
     let score = 0;
     for (const keyword of keywords) {
-        if (toolNames.some((tool) => overlaps(tool, keyword))) {
+        if (words.some((word) => isSameWord(word, keyword))) {
             score += 8;
         }
         if (
             (keyword === 'save' || keyword === 'write') &&
-            toolNames.some((t) => t.includes('file'))
+            words.includes('file')
         ) {
             score += 5;
         }
         if (
             (keyword === 'scrape' || keyword === 'fetch') &&
-            toolNames.some((t) => t.includes('scrape') || t.includes('web'))
+            (words.includes('scrape') || words.includes('web'))
         ) {
             score += 5;
         }
@@ -189,12 +216,11 @@ export function scoreAgentForTask(
     taskKeywords: string[],
     perf: AgentPerformanceRecord | undefined,
 ): number {
-    const capabilities = agent.getCapabilities().map((c) => c.toLowerCase());
-    const toolNames = agent.getTools().map((t) => t.name.toLowerCase());
+    const toolNames = agent.getTools().map((tool) => tool.name);
     const goalKeywords = extractTaskKeywords(agent.getGoal());
 
     const fit =
-        scoreCapabilities(capabilities, taskKeywords) +
+        scoreCapabilities(agent.getCapabilities(), taskKeywords) +
         scoreTools(toolNames, taskKeywords) +
         scoreGoal(goalKeywords, taskKeywords);
 

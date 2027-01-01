@@ -134,6 +134,10 @@ interface AgentConfig {
 | `achieveCrewGoal()` | Generate final summary |
 | `provideFinalResponse(prompt)` | Generate custom final response |
 
+### How a Task Finds Its Agent
+
+The crew compares the words of a task with each agent's capabilities, tools and goal. Whole words count, in different forms: "Write a poem" matches the capability `writing`. If one agent is clearly ahead, it gets the task. Otherwise a model chooses.
+
 ### Task Outcomes
 
 A failing task does not stop the others. Both `execute…` methods return one outcome per task, in the order the tasks were added:
@@ -231,7 +235,8 @@ Test files:
 - `tests/agent-tools.test.ts` - Tool rounds, strict schemas, failures, and model choice
 - `tests/api-retries.test.ts` - Retries of failed API requests
 - `tests/message-bus.test.ts` - Request/reply and handler delivery
-- `tests/crew.test.ts` - Task outcomes, memory, and agent selection
+- `tests/crew.test.ts` - Task outcomes, memory, and what agents get to see
+- `tests/agent-selection.test.ts` - Matching tasks with agents
 - `tests/model-router.test.ts` - Model routing tests
 - `tests/rate-limiter.test.ts` - Rate limiter tests
 - `tests/structured-output.test.ts` - Structured output with Zod schemas
