@@ -159,7 +159,6 @@ export class Agent extends EventEmitter {
                     model:
                         summarizationModel ||
                         this.getModelForPurpose('summarization'),
-                    temperature: this.llmConfig.temperature,
                     logger: this.logger,
                 }),
         });

@@ -38,6 +38,24 @@ describe('rolling summaries', () => {
         expect(summaries(agent)[0]).toContain('second summary');
     });
 
+    it('does not send the generation options of the agent, which the summarization model may reject', async () => {
+        const { client, requests } = scriptedClient([textResponse('summary')]);
+        const agent = new Agent(
+            {
+                name: 'A',
+                goal: 'g',
+                temperature: 0.7,
+                reasoningEffort: 'none',
+            },
+            client,
+        );
+
+        await fill(agent, 5);
+        await agent.summarizeHistory(1);
+
+        expect(Object.keys(requests[0]).sort()).toEqual(['input', 'model']);
+    });
+
     it('can summarize everything', async () => {
         const { client } = scriptedClient([textResponse('all of it')]);
         const agent = new Agent({ name: 'A', goal: 'g' }, client);
