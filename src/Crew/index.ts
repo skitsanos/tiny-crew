@@ -702,7 +702,9 @@ export class Crew extends EventEmitter {
 
             return finalResponse;
         } catch (error) {
-            this.logger.error(`Error in creating answer: ${error}`);
+            if (!options.signal?.aborted) {
+                this.logger.error(`Error in creating answer: ${error}`);
+            }
             throw error;
         }
     }
@@ -734,7 +736,9 @@ export class Crew extends EventEmitter {
 
             return summary;
         } catch (error) {
-            this.logger.error(`Error in creating summary: ${error}`);
+            if (!options.signal?.aborted) {
+                this.logger.error(`Error in creating summary: ${error}`);
+            }
 
             this.emit(CrewEvent.GOAL_FAILED, {
                 crew: this.id,

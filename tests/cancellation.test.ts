@@ -23,6 +23,7 @@ import {
     makeTool,
     scriptedClient,
     textResponse,
+    textStream,
     toolCallResponse,
 } from './utils/scripted-client';
 
@@ -256,6 +257,15 @@ describe('cancelling a crew', () => {
         crew.addTask('research 1');
 
         await crew.executeAllTasks({ signal: cancelSoon().signal });
+
+        expect((await crew.getMemoryStats()).itemCount).toBe(0);
+    });
+
+    it('does not blame an agent whose stream is not read to the end', async () => {
+        const { crew } = crewWith([textStream(['Once', ' upon'])]);
+
+        const stream = crew.getAgents()[0]!.performTaskStream('research 1');
+        for await (const _ of stream) break;
 
         expect((await crew.getMemoryStats()).itemCount).toBe(0);
     });
