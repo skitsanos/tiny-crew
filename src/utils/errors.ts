@@ -2,3 +2,15 @@
 export function toError(error: unknown): Error {
     return error instanceof Error ? error : new Error(String(error));
 }
+
+/** The model declined to answer */
+export class RefusalError extends Error {
+    override readonly name = 'RefusalError';
+
+    constructor(
+        /** The model's explanation */
+        readonly refusal: string,
+    ) {
+        super(`The model refused to answer: ${refusal}`);
+    }
+}

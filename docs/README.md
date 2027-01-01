@@ -110,6 +110,7 @@ interface AgentConfig {
     systemPrompt?: string;           // Custom system prompt
     capabilities?: string[];         // Agent capabilities
     maxToolRounds?: number;          // Tool call rounds before a final answer (default: 10)
+    maxToolOutputChars?: number;     // Longer tool outputs are cut (default: 100000)
     preferredModel?: string;         // Override model for this agent
     responseSchema?: {               // Structured output with Zod schema
         schema: ZodSchema;           // Zod schema for response validation
@@ -134,6 +135,10 @@ interface AgentConfig {
 | `achieveCrewGoal()` | Generate final summary |
 | `provideFinalResponse(prompt)` | Generate custom final response |
 
+### How a Task Finds Its Agent
+
+The crew compares the words of a task with each agent's capabilities, tools and goal. Whole words count, in different forms: "Write a poem" matches the capability `writing`. If one agent is clearly ahead, it gets the task. Otherwise a model chooses.
+
 ### Task Outcomes
 
 A failing task does not stop the others. Both `execute…` methods return one outcome per task, in the order the tasks were added:
@@ -149,6 +154,12 @@ for (const outcome of await crew.executeAllTasks()) {
     }
 }
 ```
+
+A task also fails when:
+- **The model refuses to answer.** The error is a `RefusalError`, with the model's explanation in `refusal`.
+- **The answer is cut short and useless**, because it has no text or should have matched a `responseSchema`. This usually means that `maxTokens` is too low.
+
+Other answers that are cut short are returned, and a warning is logged. The same rules apply to `achieveCrewGoal()` and `provideFinalResponse()`, which reject instead.
 
 ### Events
 
@@ -229,9 +240,11 @@ Test files:
 - `tests/agent-summarization.test.ts` - Summarization tests
 - `tests/conversation-summary.test.ts` - Summaries while messages keep arriving
 - `tests/agent-tools.test.ts` - Tool rounds, strict schemas, failures, and model choice
+- `tests/failed-answers.test.ts` - Refusals and answers that were cut short
 - `tests/api-retries.test.ts` - Retries of failed API requests
 - `tests/message-bus.test.ts` - Request/reply and handler delivery
-- `tests/crew.test.ts` - Task outcomes, memory, and agent selection
+- `tests/crew.test.ts` - Task outcomes, memory, and what agents get to see
+- `tests/agent-selection.test.ts` - Matching tasks with agents
 - `tests/model-router.test.ts` - Model routing tests
 - `tests/rate-limiter.test.ts` - Rate limiter tests
 - `tests/structured-output.test.ts` - Structured output with Zod schemas
@@ -241,6 +254,7 @@ Test files:
 - `tests/fileWriteTool.test.ts` - File write tool tests
 - `tests/webscrapper.test.ts` - Web scraper tool tests
 - `tests/webscrape-safety.test.ts` - Web scraper redirects, limits, and private networks
+- `tests/webscrape-encoding.test.ts` - Web scraper character encodings
 - `tests/text-prompt-tool.test.ts` - Prompt tool templates and model choice
 - `tests/logger.test.ts` - Logger tests
 - `tests/package-entry.test.ts` - Package exports
@@ -272,4 +286,4 @@ expect(stats.totalCalls).toBe(1);
 
 ## License
 
-MIT License
+[MIT License](../LICENSE)

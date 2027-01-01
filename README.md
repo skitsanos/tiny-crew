@@ -130,4 +130,4 @@ GitHub Actions runs the same checks on every pull request.
 
 ## License
 
-MIT License
+[MIT License](./LICENSE)

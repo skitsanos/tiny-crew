@@ -117,6 +117,18 @@ function collectEmbeddedToolCalls(
     }
 }
 
+/**
+ * Cut a tool's output to a length the model can take in, and say so: it may
+ * want to ask for less, or for another part.
+ */
+export function limitToolOutput(output: string, maxChars: number): string {
+    if (output.length <= maxChars) return output;
+
+    // Drop the first half of a character that the cut went through
+    const start = output.slice(0, maxChars).replace(/[\uD800-\uDBFF]$/, '');
+    return `${start}\n\n[Output cut: this is the first ${start.length} of ${output.length} characters]`;
+}
+
 /** Parse tool arguments with explicit success/failure handling */
 export function parseToolArguments(
     value: string | null | undefined,

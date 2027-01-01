@@ -21,6 +21,8 @@ interface Tool {
 
 An agent may call tools several times in a row before it answers. `maxToolRounds` in its configuration limits this (default: 10).
 
+Outputs longer than `maxToolOutputChars` (default: 100,000 characters) are cut before they go to the model, and the model is told so. If your tool can return a lot, let the model ask for a part of it.
+
 ## Basic Tool Example
 
 ```typescript
@@ -173,6 +175,8 @@ const scraper = new WebScrapeTool({
     maxResponseSize: 1024 * 1024      // Default: 5MB
 });
 ```
+
+Pages are decoded with the character encoding they declare, or as UTF-8.
 
 Addresses on this machine and its private networks are blocked, also when a page redirects to them. Set `allowPrivateNetworks: true` to scrape internal sites, but only if you control the URLs.
 

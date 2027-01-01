@@ -155,7 +155,7 @@ const ReviewSchema = z.object({
 
 ### 4. Validate After Parsing
 
-Always validate the parsed response:
+`performTask()` rejects when the model refuses to answer or when the answer is cut short, so you do not get half a JSON document. The result is still a string that TinyCrew does not check, so validate what you parse:
 
 ```typescript
 const result = await agent.performTask('Extract the data: ...');

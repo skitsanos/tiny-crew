@@ -1,5 +1,6 @@
 import Logger from '../../utils/logger';
 import type { Tool, ToolSchema } from '../../utils/types';
+import { decodePage } from './charset';
 import { assertPublicHost, isPrivateAddress } from './network';
 import {
     createParser,
@@ -283,7 +284,10 @@ export class WebScrapeTool implements Tool {
             if (size > this.maxResponseSize) throw tooLarge();
             chunks.push(chunk);
         }
-        return new TextDecoder().decode(Buffer.concat(chunks));
+        return decodePage(
+            Buffer.concat(chunks),
+            response.headers.get('content-type'),
+        );
     }
 
     /**

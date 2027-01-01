@@ -94,7 +94,7 @@ For detailed use case implementations, see the [Use Cases Guide](./use-cases.md)
 ```
 
 **Crew** orchestrates multiple agents toward a common goal. It:
-- Assigns tasks to the most suitable agent using LLM analysis
+- Assigns tasks to the most suitable agent, asking a model when it is not obvious
 - Maintains shared memory for knowledge transfer between agents
 - Generates comprehensive summaries of completed work
 

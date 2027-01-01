@@ -193,17 +193,21 @@ export class TextPromptTool implements Tool {
                 args,
             );
 
-            const result = await requestText(this.client, {
-                model: this.getModel(),
-                input: [
-                    { role: 'system', content: this.systemPrompt },
-                    { role: 'user', content: populatedPrompt },
-                ],
-                ...generationParams({
-                    temperature: this.temperature,
-                    maxTokens: this.maxTokens,
-                }),
-            });
+            const result = await requestText(
+                this.client,
+                {
+                    model: this.getModel(),
+                    input: [
+                        { role: 'system', content: this.systemPrompt },
+                        { role: 'user', content: populatedPrompt },
+                    ],
+                    ...generationParams({
+                        temperature: this.temperature,
+                        maxTokens: this.maxTokens,
+                    }),
+                },
+                this.logger,
+            );
             if (!result) {
                 throw new Error('Empty response from LLM');
             }

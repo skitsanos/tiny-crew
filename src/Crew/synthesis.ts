@@ -11,6 +11,7 @@ import type { ResponseInputItem } from 'openai/resources/responses/responses';
 
 import type { MemoryStore } from '../Memory';
 import type { ModelRouter } from '../ModelRouter';
+import type Logger from '../utils/logger';
 import {
     buildMessage,
     type GenerationParams,
@@ -28,6 +29,7 @@ export interface SynthesisDeps {
     goal: string;
     /** Optional generation params (temperature/max_output_tokens/reasoning) */
     generationParams: GenerationParams;
+    logger: Logger;
 }
 
 /** Concatenate all stored task results into a prompt-ready block */
@@ -68,11 +70,15 @@ export async function generateFinalResponse(
         buildMessage('user', finalAnswerPrompt),
     ];
 
-    return requestText(deps.client, {
-        model: deps.modelRouter.getModel('final_response'),
-        input,
-        ...deps.generationParams,
-    });
+    return requestText(
+        deps.client,
+        {
+            model: deps.modelRouter.getModel('final_response'),
+            input,
+            ...deps.generationParams,
+        },
+        deps.logger,
+    );
 }
 
 /** Generate a comprehensive summary addressing the crew goal */
@@ -87,9 +93,13 @@ export async function generateGoalSummary(
         results: allResults,
     });
 
-    return requestText(deps.client, {
-        model: deps.modelRouter.getModel('goal_achievement'),
-        input: [buildMessage('user', summaryPrompt)],
-        ...deps.generationParams,
-    });
+    return requestText(
+        deps.client,
+        {
+            model: deps.modelRouter.getModel('goal_achievement'),
+            input: [buildMessage('user', summaryPrompt)],
+            ...deps.generationParams,
+        },
+        deps.logger,
+    );
 }

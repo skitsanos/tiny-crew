@@ -6,7 +6,10 @@
  * folded into a StreamState here.
  */
 
-import { assertResponseSucceeded } from '../utils/responseHelpers';
+import {
+    assertResponseSucceeded,
+    incompleteReason,
+} from '../utils/responseHelpers';
 import type { ExtractedToolCall } from './toolCalling';
 
 export interface StreamState {
@@ -50,8 +53,10 @@ export function accumulateStreamEvent(event: any, state: StreamState): void {
             break;
         case 'response.incomplete':
             captureFinal(event, state);
-            state.incompleteReason =
-                event.response?.incomplete_details?.reason ?? 'unknown';
+            state.incompleteReason = incompleteReason({
+                ...event.response,
+                status: 'incomplete',
+            });
             break;
         case 'response.failed':
             assertResponseSucceeded({ ...event.response, status: 'failed' });
@@ -91,6 +96,7 @@ function finishCall(event: any, state: StreamState): void {
 }
 
 function captureFinal(event: any, state: StreamState): void {
+    assertResponseSucceeded(event.response ?? {});
     if (event.response?.id) {
         state.responseId = event.response.id;
     }

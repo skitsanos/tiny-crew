@@ -13,6 +13,8 @@ import type {
     ResponseOutputMessage,
 } from 'openai/resources/responses/responses';
 
+import { RefusalError } from './errors';
+import type Logger from './logger';
 import type { ConversationMessage, LlmConfig } from './types';
 
 /** Build a user/system/developer input message */
@@ -85,15 +87,42 @@ export function extractTextFromResponse(response: Response): string {
     return texts.join('\n').trim();
 }
 
-/** Throw if the API reports that it could not produce the response */
+/** Throw if the API could not produce the response or the model refused to */
 export function assertResponseSucceeded(
-    response: Pick<Response, 'status' | 'error'>,
+    response: Pick<Response, 'status' | 'error' | 'output'>,
 ): void {
     if (response.status === 'failed' || response.status === 'cancelled') {
         throw new Error(
             response.error?.message ?? `The response was ${response.status}`,
         );
     }
+
+    for (const item of response.output ?? []) {
+        if (item.type !== 'message') continue;
+        for (const part of item.content ?? []) {
+            if (part.type === 'refusal') throw new RefusalError(part.refusal);
+        }
+    }
+}
+
+/** Why a response ends early; undefined if it is complete */
+export function incompleteReason(
+    response: Pick<Response, 'status' | 'incomplete_details'>,
+): string | undefined {
+    return response.status === 'incomplete'
+        ? (response.incomplete_details?.reason ?? 'unknown')
+        : undefined;
+}
+
+/** For a response that ends too early to be of any use */
+export function cutShortError(reason: string): Error {
+    return new Error(
+        `The response was cut short before it was usable (reason: ${reason})`,
+    );
+}
+
+export function warnCutShort(logger: Logger, reason: string): void {
+    logger.warn(`The response was cut short (reason: ${reason})`);
 }
 
 export type GenerationParams = Pick<
@@ -121,12 +150,23 @@ export function generationParams({
     };
 }
 
-/** Make a single request and return the text of the response */
+/**
+ * Make a single request and return the text of the response. Text that was cut
+ * short is returned with a warning.
+ */
 export async function requestText(
     client: OpenAI,
     request: ResponseCreateParamsNonStreaming,
+    logger: Logger,
 ): Promise<string> {
     const response = await client.responses.create(request);
     assertResponseSucceeded(response);
-    return extractTextFromResponse(response);
+
+    const text = extractTextFromResponse(response);
+    const reason = incompleteReason(response);
+    if (reason) {
+        if (!text) throw cutShortError(reason);
+        warnCutShort(logger, reason);
+    }
+    return text;
 }
