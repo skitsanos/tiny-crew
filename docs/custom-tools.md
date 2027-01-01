@@ -243,6 +243,26 @@ await translator.use({ text: 'Good morning', target_lang: 'Greek' });
 
 `{text}` is the input. Every other placeholder becomes an option the agent can set, with an optional default after `|`.
 
+### DatabaseQueryTool
+
+Let an agent query your database. Any object with a `query` method will do:
+
+```typescript
+import { Database } from 'bun:sqlite';
+import { DatabaseQueryTool } from 'tiny-crew/Tools/DatabaseQueryTool';
+
+const shop = new Database('shop.sqlite', { readonly: true });
+
+const queryShop = new DatabaseQueryTool(
+    { query: async (sql) => shop.query(sql).all() },
+    { description: 'Query the shop database (SQLite). Tables: products(name, price), orders(id, product, date)' }
+);
+```
+
+Describe the tables and the kind of database, because the model knows nothing else about it. If a query fails, the model sees the error and can correct the query.
+
+> **Warning:** The model writes the queries. Use a connection that can only read, and only the data that the agent's users may see.
+
 ## Tool Security Best Practices
 
 ### 1. Input Validation

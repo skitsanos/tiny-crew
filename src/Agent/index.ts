@@ -68,6 +68,7 @@ import {
 
 const DEFAULT_MAX_TOOL_ROUNDS = 10;
 const DEFAULT_MAX_TOOL_OUTPUT_CHARS = 100_000;
+const DEFAULT_MAX_TASK_RECORDS = 1000;
 
 /** One model response: its text and the tool calls it asks for */
 interface Turn {
@@ -140,6 +141,7 @@ export class Agent extends EventEmitter {
     private readonly maxToolRounds: number;
     private readonly maxToolOutputChars: number;
     private readonly toolTimeoutMs: number;
+    private readonly maxTaskRecords: number;
     private readonly responseSchema?: ResponseSchema;
     private readonly usage = new UsageTracker();
 
@@ -166,6 +168,7 @@ export class Agent extends EventEmitter {
         this.maxToolOutputChars =
             config.maxToolOutputChars ?? DEFAULT_MAX_TOOL_OUTPUT_CHARS;
         this.toolTimeoutMs = config.toolTimeoutMs ?? 0;
+        this.maxTaskRecords = config.maxTaskRecords ?? DEFAULT_MAX_TASK_RECORDS;
         this.responseSchema = config.responseSchema;
         this.llmConfig = {
             model: config.model || process.env.DEFAULT_MODEL || FALLBACK_MODEL,
@@ -1174,8 +1177,22 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
             updatedAt: now,
         };
 
+        this.forgetOldTasks();
         this.taskHistory.set(taskId, task);
         return task;
+    }
+
+    /** Make room for the record of one more task */
+    private forgetOldTasks(): void {
+        for (const [id, { status }] of this.taskHistory) {
+            if (this.taskHistory.size < this.maxTaskRecords) return;
+            if (
+                status === TaskStatus.COMPLETED ||
+                status === TaskStatus.FAILED
+            ) {
+                this.taskHistory.delete(id);
+            }
+        }
     }
 
     /**

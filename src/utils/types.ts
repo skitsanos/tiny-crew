@@ -149,6 +149,11 @@ export interface AgentConfig {
      * takes longer, and the signal in its context aborts. Default: no limit
      */
     toolTimeoutMs?: number;
+    /**
+     * How many tasks getTask() and getTasks() remember. The oldest finished
+     * ones are forgotten first. Default: 1000
+     */
+    maxTaskRecords?: number;
     metadata?: Record<string, any>;
     /** Preferred model for task execution (overrides ModelRouter for this agent) */
     preferredModel?: string;

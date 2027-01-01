@@ -13,6 +13,7 @@ export {
 export { Crew, type CrewOptions } from './Crew';
 export * from './Memory';
 export { ModelRouter } from './ModelRouter';
+export { DatabaseQueryTool } from './Tools/DatabaseQueryTool';
 export { FileWriteTool } from './Tools/FileWriteTool';
 export { TextPromptTool } from './Tools/TextPromptTool';
 export { TextPromptToolFactory } from './Tools/TextPromptToolFactory';

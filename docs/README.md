@@ -68,6 +68,7 @@ Extensions that allow agents to interact with external services, files, and APIs
 | `performTask(description, context?, history?, options?)` | Execute a task |
 | `performStructuredTask(description, schema, context?, history?, options?)` | Execute a task and get [typed data](./structured-output.md) |
 | `performTaskStream(description, context?, history?, options?)` | Stream a task response |
+| `getTask(taskId)`, `getTasks()` | Get the records of the latest tasks |
 | `reflect(taskId, options?)` | Let the agent review how it did a completed task |
 | `getHistory()` | Get conversation history |
 | `clearHistory()` | Clear conversation history |
@@ -118,6 +119,7 @@ interface AgentConfig {
     maxToolRounds?: number;          // Tool call rounds before a final answer (default: 10)
     maxToolOutputChars?: number;     // Longer tool outputs are cut (default: 100000)
     toolTimeoutMs?: number;          // Time limit for each tool call (default: none)
+    maxTaskRecords?: number;         // Tasks that getTasks() remembers (default: 1000)
     preferredModel?: string;         // Override model for this agent
     responseSchema?: {               // Structured output with Zod schema
         schema: ZodType;             // Every answer has to match it
