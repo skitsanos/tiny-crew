@@ -7,6 +7,7 @@ import { describe, expect, it } from 'bun:test';
 import { Agent } from '@tinycrew/Agent';
 import { ModelRouter } from '@tinycrew/ModelRouter';
 import {
+    type AgentConfig,
     AgentEvent,
     type StreamChunk,
     TaskStatus,
@@ -387,5 +388,63 @@ describe('task metadata', () => {
 
         expect(requests[0].model).toBe('special');
         expect(model).toBe('special');
+    });
+});
+
+describe('large tool outputs', () => {
+    const run = async (
+        output: unknown,
+        config: Partial<AgentConfig> = {},
+    ): Promise<{ sent: string; used: unknown[] }> => {
+        const { client, requests } = scriptedClient([
+            toolCallResponse([{ name: 'Read' }]),
+            textResponse('done'),
+        ]);
+        const agent = new Agent({ name: 'A', goal: 'g', ...config }, client, [
+            makeTool('Read', async () => output),
+        ]);
+        const used: unknown[] = [];
+        agent.on(AgentEvent.TOOL_USED, (e) => used.push(e.result));
+        await agent.performTask('t');
+        return { sent: requests[1].input[0].output, used };
+    };
+
+    it('are cut before they are sent, and the model is told', async () => {
+        const output = 'x'.repeat(4_000_000);
+
+        const { sent, used } = await run(output);
+
+        expect(sent.length).toBeLessThan(101_000);
+        expect(sent).toStartWith('xxx');
+        expect(sent).toContain('first 100000 of 4000000 characters');
+        // Listeners still get what the tool returned
+        expect(used).toEqual([output]);
+    });
+
+    it('are cut at the configured length', async () => {
+        const { sent } = await run(
+            { text: 'y'.repeat(500) },
+            {
+                maxToolOutputChars: 50,
+            },
+        );
+
+        expect(sent).toStartWith('{"text":"yyy');
+        expect(sent).toContain('first 50 of 511 characters');
+    });
+
+    it('are left alone up to the limit', async () => {
+        const output = 'z'.repeat(50);
+
+        expect((await run(output, { maxToolOutputChars: 50 })).sent).toBe(
+            output,
+        );
+    });
+
+    it('are not cut in the middle of a character', async () => {
+        const { sent } = await run('😀'.repeat(50), { maxToolOutputChars: 51 });
+
+        expect(sent.isWellFormed()).toBe(true);
+        expect(sent).toStartWith(`${'😀'.repeat(25)}\n`);
     });
 });

@@ -49,10 +49,12 @@ import {
     buildToolInstruction,
     type ExtractedToolCall,
     extractToolCalls,
+    limitToolOutput,
     parseToolArguments,
 } from './toolCalling';
 
 const DEFAULT_MAX_TOOL_ROUNDS = 10;
+const DEFAULT_MAX_TOOL_OUTPUT_CHARS = 100_000;
 
 /** One model response: its text and the tool calls it asks for */
 interface Turn {
@@ -107,6 +109,7 @@ export class Agent extends EventEmitter {
     private readonly model?: string;
     private readonly preferredModel?: string;
     private readonly maxToolRounds: number;
+    private readonly maxToolOutputChars: number;
     private readonly responseSchema?: { schema: any; name: string };
 
     /** Conversation history + summarization (multi-turn chats) */
@@ -129,6 +132,8 @@ export class Agent extends EventEmitter {
         this.model = config.model;
         this.preferredModel = config.preferredModel;
         this.maxToolRounds = config.maxToolRounds ?? DEFAULT_MAX_TOOL_ROUNDS;
+        this.maxToolOutputChars =
+            config.maxToolOutputChars ?? DEFAULT_MAX_TOOL_OUTPUT_CHARS;
         this.responseSchema = config.responseSchema;
         this.llmConfig = {
             model: config.model || process.env.DEFAULT_MODEL || FALLBACK_MODEL,
@@ -767,7 +772,10 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
                 isComplete: false,
             };
 
-            const output = await this.runToolCall(call);
+            const output = limitToolOutput(
+                await this.runToolCall(call),
+                this.maxToolOutputChars,
+            );
             outputs.push({
                 type: 'function_call_output',
                 call_id: call.call_id,

@@ -110,6 +110,7 @@ interface AgentConfig {
     systemPrompt?: string;           // Custom system prompt
     capabilities?: string[];         // Agent capabilities
     maxToolRounds?: number;          // Tool call rounds before a final answer (default: 10)
+    maxToolOutputChars?: number;     // Longer tool outputs are cut (default: 100000)
     preferredModel?: string;         // Override model for this agent
     responseSchema?: {               // Structured output with Zod schema
         schema: ZodSchema;           // Zod schema for response validation
@@ -253,6 +254,7 @@ Test files:
 - `tests/fileWriteTool.test.ts` - File write tool tests
 - `tests/webscrapper.test.ts` - Web scraper tool tests
 - `tests/webscrape-safety.test.ts` - Web scraper redirects, limits, and private networks
+- `tests/webscrape-encoding.test.ts` - Web scraper character encodings
 - `tests/text-prompt-tool.test.ts` - Prompt tool templates and model choice
 - `tests/logger.test.ts` - Logger tests
 - `tests/package-entry.test.ts` - Package exports

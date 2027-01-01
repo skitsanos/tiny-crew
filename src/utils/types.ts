@@ -92,6 +92,12 @@ export interface AgentConfig {
      * its final answer. Default: 10
      */
     maxToolRounds?: number;
+    /**
+     * Longest tool output to send to the model, in characters. Anything after
+     * that is cut, and the model is told so. Default: 100000 (about 25000
+     * tokens of English text)
+     */
+    maxToolOutputChars?: number;
     metadata?: Record<string, any>;
     /** Preferred model for task execution (overrides ModelRouter for this agent) */
     preferredModel?: string;
