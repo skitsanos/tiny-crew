@@ -9,7 +9,7 @@ The Agent class supports streaming responses, allowing you to receive and displa
 The `chatStream()` method is the recommended way to stream responses with automatic history management:
 
 ```typescript
-import { Agent } from '@tinycrew/Agent';
+import { Agent } from 'tiny-crew/Agent';
 import OpenAI from 'openai';
 
 const agent = new Agent({
@@ -67,7 +67,7 @@ interface StreamChunk {
 | `text` | A fragment of the response text |
 | `tool_call_start` | Indicates a tool is about to be called |
 | `tool_call_end` | Tool execution completed, includes result in `content` |
-| `done` | Stream has completed |
+| `done` | Stream has completed; the exchange is in the history by now |
 
 ## Low-Level Streaming with performTaskStream()
 
@@ -101,11 +101,11 @@ for await (const chunk of agent.performTaskStream(
 
 ## Streaming with Tools
 
-When an agent has tools, the stream handles tool calls automatically:
+When an agent has tools, the stream handles tool calls automatically, over several rounds if the model needs them:
 
 ```typescript
-import { Agent } from '@tinycrew/Agent';
-import { Tool } from '@tinycrew/utils/types';
+import { Agent } from 'tiny-crew/Agent';
+import type { Tool } from 'tiny-crew/utils/types';
 
 const weatherTool: Tool = {
     name: 'GetWeather',
@@ -131,7 +131,8 @@ const agent = new Agent({
     goal: 'Provide weather information'
 }, new OpenAI(), [weatherTool]);
 
-// The stream will yield tool_call_start and tool_call_end chunks
+// The stream will yield tool_call_start and tool_call_end chunks.
+// Tool results are in `content` too, so check the type before showing text
 for await (const chunk of agent.chatStream("What's the weather in Paris?")) {
     switch (chunk.type) {
         case 'text':
@@ -152,7 +153,7 @@ for await (const chunk of agent.chatStream("What's the weather in Paris?")) {
 Streaming emits events for monitoring:
 
 ```typescript
-import { AgentEvent } from '@tinycrew/utils/types';
+import { AgentEvent } from 'tiny-crew/utils/types';
 
 // Emitted for each text chunk
 agent.on(AgentEvent.STREAM_CHUNK, (data) => {
@@ -185,7 +186,7 @@ agent.on(AgentEvent.TASK_COMPLETED, (data) => {
 Example of a simple streaming chat interface:
 
 ```typescript
-import { Agent } from '@tinycrew/Agent';
+import { Agent } from 'tiny-crew/Agent';
 import OpenAI from 'openai';
 import * as readline from 'readline';
 
@@ -238,7 +239,7 @@ try {
         process.stdout.write(chunk.content || '');
     }
 } catch (error) {
-    console.error('Streaming failed:', error.message);
+    console.error('Streaming failed:', error);
 }
 
 // Or listen to the TASK_FAILED event
@@ -261,6 +262,8 @@ for await (const chunk of agent.chatStream('What did I just say?')) { /* ... */ 
 // Check history
 console.log(agent.getHistoryLength()); // 4 messages
 ```
+
+If the stream fails or you stop reading it before the `done` chunk, the unanswered message is removed from the history again.
 
 ## Best Practices
 

@@ -1,0 +1,65 @@
+[fmt]
+tabWidth = 4
+singleQuote = true
+sortImports = true
+# Prose is wrapped by hand
+ignorePatterns = ["*.md", "*.yaml"]
+
+[lint.rules]
+# `any` is used on purpose where payloads are defined by users or the API
+"@typescript-eslint/no-explicit-any" = "off"
+
+# On top of Bun's default rules
+"array-callback-return" = "error"
+"complexity" = "error"
+"default-case-last" = "error"
+"dot-notation" = "error"
+"eqeqeq" = "error"
+"no-constructor-return" = "error"
+"no-eval" = "error"
+"no-inner-declarations" = "error"
+"no-label-var" = "error"
+"no-labels" = "error"
+"no-lone-blocks" = "error"
+"no-proto" = "error"
+"no-script-url" = "error"
+"no-self-compare" = "error"
+"no-sequences" = "error"
+"no-template-curly-in-string" = "error"
+"no-undef-init" = "error"
+"no-unneeded-ternary" = "error"
+"no-useless-constructor" = "error"
+"no-useless-rename" = "error"
+"prefer-arrow-callback" = "error"
+"prefer-exponentiation-operator" = "error"
+"prefer-numeric-literals" = "error"
+"prefer-regex-literals" = "error"
+"prefer-template" = "error"
+"radix" = "error"
+"@typescript-eslint/adjacent-overload-signatures" = "error"
+"@typescript-eslint/consistent-type-exports" = "error"
+"@typescript-eslint/consistent-type-imports" = "error"
+"@typescript-eslint/no-extraneous-class" = "error"
+"@typescript-eslint/no-invalid-void-type" = "error"
+"@typescript-eslint/no-useless-empty-export" = "error"
+"@typescript-eslint/prefer-function-type" = "error"
+"@typescript-eslint/prefer-literal-enum-member" = "error"
+"@typescript-eslint/prefer-optional-chain" = "error"
+"oxc/approx-constant" = "error"
+"oxc/bad-min-max-func" = "error"
+"oxc/misrefactored-assign-op" = "error"
+"oxc/no-accumulating-spread" = "error"
+"oxc/no-const-enum" = "error"
+"unicorn/no-instanceof-array" = "error"
+"unicorn/no-thenable" = "error"
+"unicorn/no-useless-switch-case" = "error"
+"unicorn/prefer-array-flat-map" = "error"
+"unicorn/prefer-array-index-of" = "error"
+"unicorn/prefer-date-now" = "error"
+"unicorn/prefer-math-min-max" = "error"
+"unicorn/prefer-node-protocol" = "error"
+
+[[lint.overrides]]
+files = ["tests/**"]
+# Reports Promise.withResolvers<void>()
+rules = { "@typescript-eslint/no-invalid-void-type" = "off" }

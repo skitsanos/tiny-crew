@@ -91,7 +91,7 @@ Full documentation is available in the [docs/](./docs/) folder:
 | [Response Streaming](./docs/streaming.md) | Real-time response streaming |
 | [Agent Messaging](./docs/agent-messaging.md) | Agent-to-agent communication |
 | [Structured Output](./docs/structured-output.md) | Type-safe JSON responses with Zod schemas |
-| [Memory Tools](./docs/memory-tools.md) | Tools for agent memory management |
+| [Memory Tools](./docs/memory-tools.md) | Design for agent-managed memory (not implemented) |
 | [Custom Tools](./docs/custom-tools.md) | Creating your own tools |
 | [Advanced Patterns](./docs/advanced-patterns.md) | Persona agents, behavioral modeling, structured protocols |
 | [Testing Guide](./docs/testing.md) | Mock clients and testing patterns |
@@ -110,12 +110,19 @@ bun run examples/PersistentMemory.ts
 ## Requirements
 
 - Bun (v1.2.x+) — TinyCrew is Bun-only and relies on Bun's runtime
-- TypeScript
+- Bun v1.5+ to work on TinyCrew itself, for the built-in type checker, linter, and formatter
 - OpenAI API key
 
 ## Contributing
 
-Contributions are welcome! Please feel free to submit a Pull Request.
+Contributions are welcome! Please feel free to submit a Pull Request. Before you do, run:
+
+```bash
+bun run format      # fix lint problems and format
+bun run lint        # check both without changing files
+bun run typecheck
+bun test
+```
 
 ## License
 

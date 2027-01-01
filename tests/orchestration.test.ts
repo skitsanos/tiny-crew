@@ -7,6 +7,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+
 import { Agent } from '../src/Agent';
 import { MessageBus } from '../src/Agent/MessageBus';
 import { createMockOpenAIClient } from './utils/mock-openai';
@@ -145,7 +146,7 @@ describe('SBAR Communication Protocol', () => {
 
             expect(agent2Messages.length).toBe(1);
             expect(agent3Messages.length).toBe(1);
-            expect(agent2Messages[0].situation).toBe('For Agent2');
+            expect(agent2Messages[0]?.situation).toBe('For Agent2');
         });
 
         it('includes broadcast messages', () => {
@@ -432,9 +433,9 @@ describe('Workflow Orchestration', () => {
 
             const events = orchestrator.getEvents();
             expect(events.length).toBe(1);
-            expect(events[0].phase).toBe('analysis');
-            expect(events[0].agent).toBe('Analyst');
-            expect(events[0].result).toContain('Analysis complete');
+            expect(events[0]?.phase).toBe('analysis');
+            expect(events[0]?.agent).toBe('Analyst');
+            expect(events[0]?.result).toContain('Analysis complete');
         });
 
         it('executes multiple agents in sequence', async () => {

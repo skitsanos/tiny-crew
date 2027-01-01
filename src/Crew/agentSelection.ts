@@ -5,7 +5,7 @@
  * back to an LLM. Kept separate so the heuristics are easy to test and tune.
  */
 
-import type Agent from '@tinycrew/Agent';
+import type Agent from '../Agent';
 
 export interface AgentPerformanceRecord {
     successCount: number;
@@ -153,17 +153,12 @@ function scorePerformance(
 export function pickHeuristicWinner(
     scored: Array<{ agent: Agent; score: number }>,
 ): Agent | undefined {
-    if (scored.length === 0 || scored[0].score <= 0) {
-        return undefined;
-    }
+    const [top, second] = scored;
+    const secondScore = second?.score ?? 0;
 
-    const topScore = scored[0].score;
-    const secondScore = scored.length > 1 ? scored[1].score : 0;
-
-    if (topScore >= 5 && (secondScore === 0 || topScore >= secondScore * 1.5)) {
-        return scored[0].agent;
-    }
-    return undefined;
+    return top && top.score >= 5 && top.score >= secondScore * 1.5
+        ? top.agent
+        : undefined;
 }
 
 /** Render agent capabilities/tools/track-record for the LLM selection prompt */
@@ -198,10 +193,45 @@ export function scoreAgentForTask(
     const toolNames = agent.getTools().map((t) => t.name.toLowerCase());
     const goalKeywords = extractTaskKeywords(agent.getGoal());
 
-    return (
+    const fit =
         scoreCapabilities(capabilities, taskKeywords) +
         scoreTools(toolNames, taskKeywords) +
-        scoreGoal(goalKeywords, taskKeywords) +
-        scorePerformance(perf, taskKeywords)
+        scoreGoal(goalKeywords, taskKeywords);
+
+    // A good track record does not make an agent suitable for unrelated work
+    return fit > 0 ? fit + scorePerformance(perf, taskKeywords) : 0;
+}
+
+/** Lowercase words only, so that punctuation and Markdown do not matter */
+function normalizeName(text: string): string {
+    return text
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}]+/gu, ' ')
+        .trim();
+}
+
+/**
+ * Find the agent a model named in its answer. Accepts some text around the
+ * name, as long as it is clear which agent is meant.
+ */
+export function findAgentByAnswer(
+    agents: Agent[],
+    answer: string,
+): Agent | undefined {
+    const text = normalizeName(answer);
+    const exact = agents.find(
+        (agent) => normalizeName(agent.getName()) === text,
     );
+    if (exact) return exact;
+
+    const mentioned = agents
+        .map((agent) => ({ agent, name: normalizeName(agent.getName()) }))
+        .filter(({ name }) => name && ` ${text} `.includes(` ${name} `))
+        .sort((a, b) => b.name.length - a.name.length);
+
+    // "Senior Writer" also mentions "Writer"; two unrelated names are ambiguous
+    const [longest, ...others] = mentioned;
+    return longest && others.every(({ name }) => longest.name.includes(name))
+        ? longest.agent
+        : undefined;
 }

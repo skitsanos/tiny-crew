@@ -5,15 +5,16 @@
  * messages, so multi-turn chats stay within the model's context budget.
  */
 
-import type Logger from '@tinycrew/utils/logger';
-import {
-    buildMessage,
-    extractTextFromResponse,
-} from '@tinycrew/utils/responseHelpers';
-import { withRetry } from '@tinycrew/utils/retry';
-import type { ConversationMessage } from '@tinycrew/utils/types';
 import dedent from 'dedent';
 import type OpenAI from 'openai';
+
+import type Logger from '../utils/logger';
+import {
+    buildMessage,
+    generationParams,
+    requestText,
+} from '../utils/responseHelpers';
+import type { ConversationMessage } from '../utils/types';
 
 const SUMMARY_PREFIX = '[Previous conversation summary:';
 
@@ -25,7 +26,6 @@ export interface SummarizeParams {
     model: string;
     temperature?: number;
     logger: Logger;
-    agentName: string;
 }
 
 export interface SummarizeResult {
@@ -41,10 +41,17 @@ export interface SummarizeResult {
     previousLength: number;
 }
 
-function isSummaryMessage(message: ConversationMessage): boolean {
+export function isSummaryMessage(message: ConversationMessage): boolean {
     return (
         message.role === 'system' && message.content.startsWith(SUMMARY_PREFIX)
     );
+}
+
+/** Whether history opens with a system message that is not a summary */
+export function startsWithSystemPrompt(
+    history: ConversationMessage[],
+): boolean {
+    return history[0]?.role === 'system' && !isSummaryMessage(history[0]);
 }
 
 function buildSummarizationPrompt(
@@ -52,7 +59,6 @@ function buildSummarizationPrompt(
     existingSummary: string,
 ): string {
     const conversationText = messagesToSummarize
-        .filter((m) => !isSummaryMessage(m))
         .map((m) => `${m.role.toUpperCase()}: ${m.content}`)
         .join('\n\n');
 
@@ -82,16 +88,14 @@ function rebuildHistory(
     messagesToKeep: ConversationMessage[],
     summary: string,
 ): ConversationMessage[] {
-    const newHistory: ConversationMessage[] = [];
+    const newHistory = hasSystemFirst ? history.slice(0, 1) : [];
 
-    if (hasSystemFirst) {
-        newHistory.push(history[0]);
+    if (summary) {
+        newHistory.push({
+            role: 'system',
+            content: `${SUMMARY_PREFIX} ${summary}]`,
+        });
     }
-
-    newHistory.push({
-        role: 'system',
-        content: `${SUMMARY_PREFIX} ${summary}]`,
-    });
 
     // Drop any prior summary messages so they don't stack over time
     newHistory.push(...messagesToKeep.filter((m) => !isSummaryMessage(m)));
@@ -121,18 +125,16 @@ export async function summarizeConversation(
         return unchanged;
     }
 
-    const hasSystemFirst = history[0]?.role === 'system';
-    const startIndex = hasSystemFirst ? 1 : 0;
-    const messagesToKeep = history.slice(-keepRecentCount);
-    const messagesToSummarize = history.slice(
-        startIndex,
-        history.length - keepRecentCount,
-    );
+    const hasSystemFirst = startsWithSystemPrompt(history);
+    const keepFrom = history.length - Math.max(0, keepRecentCount);
+    const messagesToKeep = history.slice(keepFrom);
+    // An earlier summary reaches the prompt through `existingSummary`
+    const messagesToSummarize = history
+        .slice(hasSystemFirst ? 1 : 0, keepFrom)
+        .filter((m) => !isSummaryMessage(m));
 
     if (messagesToSummarize.length === 0) {
-        logger.debug(
-            'No messages to summarize after preserving system message',
-        );
+        logger.debug('No messages to summarize');
         return unchanged;
     }
 
@@ -142,26 +144,18 @@ export async function summarizeConversation(
     );
 
     try {
-        const response = await withRetry(
-            () =>
-                params.client.responses.create({
-                    model: params.model,
-                    input: [
-                        buildMessage(
-                            'system',
-                            'You are a helpful assistant that creates concise conversation summaries.',
-                        ),
-                        buildMessage('user', prompt),
-                    ],
-                    ...(params.temperature !== undefined
-                        ? { temperature: params.temperature }
-                        : {}),
-                }),
-            logger,
-            `summarization (${params.agentName})`,
-        );
+        const summary = await requestText(params.client, {
+            model: params.model,
+            input: [
+                buildMessage(
+                    'system',
+                    'You are a helpful assistant that creates concise conversation summaries.',
+                ),
+                buildMessage('user', prompt),
+            ],
+            ...generationParams({ temperature: params.temperature }),
+        });
 
-        const summary = extractTextFromResponse(response);
         if (!summary) {
             return unchanged;
         }
@@ -190,10 +184,12 @@ export async function summarizeConversation(
         // Fall back to simple trimming if summarization fails
         return {
             ...unchanged,
-            history: [
-                ...(hasSystemFirst ? [history[0]] : []),
-                ...messagesToKeep,
-            ],
+            history: rebuildHistory(
+                history,
+                hasSystemFirst,
+                messagesToKeep,
+                existingSummary,
+            ),
         };
     }
 }

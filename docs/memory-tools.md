@@ -1,5 +1,7 @@
 # Memory Tools
 
+> **Not implemented.** This page describes a design. `MemoryTools` and `PersonaMemory` are not part of the package, so the imports below do not work. For memory that exists today, see the [Memory System](./memory-system.md).
+
 Memory tools allow agents to modify their own memory blocks, enabling persistent storage and retrieval of information across conversations. This is inspired by Letta's (MemGPT) memory architecture.
 
 ## Overview

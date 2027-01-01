@@ -4,12 +4,16 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import type { ConversationMessage } from '@tinycrew/utils/types';
+
+import type OpenAI from 'openai';
 import type {
     Response,
+    ResponseCreateParamsNonStreaming,
     ResponseInputItem,
     ResponseOutputMessage,
 } from 'openai/resources/responses/responses';
+
+import type { ConversationMessage, LlmConfig } from './types';
 
 /** Build a user/system/developer input message */
 export function buildMessage(
@@ -79,4 +83,50 @@ export function extractTextFromResponse(response: Response): string {
     }
 
     return texts.join('\n').trim();
+}
+
+/** Throw if the API reports that it could not produce the response */
+export function assertResponseSucceeded(
+    response: Pick<Response, 'status' | 'error'>,
+): void {
+    if (response.status === 'failed' || response.status === 'cancelled') {
+        throw new Error(
+            response.error?.message ?? `The response was ${response.status}`,
+        );
+    }
+}
+
+export type GenerationParams = Pick<
+    ResponseCreateParamsNonStreaming,
+    'temperature' | 'max_output_tokens' | 'reasoning'
+>;
+
+/**
+ * Generation params to spread into responses.create. Each is only included when
+ * configured, so that models fall back to their own defaults otherwise (and
+ * reasoning models are not sent a temperature, which they reject).
+ */
+export function generationParams({
+    temperature,
+    maxTokens,
+    reasoningEffort,
+}: Pick<
+    LlmConfig,
+    'temperature' | 'maxTokens' | 'reasoningEffort'
+>): GenerationParams {
+    return {
+        ...(temperature !== undefined ? { temperature } : {}),
+        ...(maxTokens !== undefined ? { max_output_tokens: maxTokens } : {}),
+        ...(reasoningEffort ? { reasoning: { effort: reasoningEffort } } : {}),
+    };
+}
+
+/** Make a single request and return the text of the response */
+export async function requestText(
+    client: OpenAI,
+    request: ResponseCreateParamsNonStreaming,
+): Promise<string> {
+    const response = await client.responses.create(request);
+    assertResponseSucceeded(response);
+    return extractTextFromResponse(response);
 }

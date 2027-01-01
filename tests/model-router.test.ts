@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+
 import { ModelRouter } from '../src/ModelRouter';
 import type { ModelPurpose } from '../src/utils/types';
 

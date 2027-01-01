@@ -6,12 +6,15 @@
  * folded into a StreamState here.
  */
 
+import { assertResponseSucceeded } from '../utils/responseHelpers';
 import type { ExtractedToolCall } from './toolCalling';
 
 export interface StreamState {
     fullText: string;
     responseId?: string;
     toolCalls: ExtractedToolCall[];
+    /** Why the response was cut short, if it was */
+    incompleteReason?: string;
     /** Function calls being assembled across argument-delta events */
     pending: Map<string, { name: string; arguments: string }>;
 }
@@ -26,11 +29,11 @@ export function createStreamState(): StreamState {
     };
 }
 
-/** Fold a non-text streaming event into the tool-call accumulation state */
-export function accumulateStreamToolCalls(
-    event: any,
-    state: StreamState,
-): void {
+/**
+ * Fold a non-text streaming event into the accumulated state. Throws on events
+ * that report a failed response.
+ */
+export function accumulateStreamEvent(event: any, state: StreamState): void {
     switch (event.type) {
         case 'response.function_call_arguments.delta':
             appendArguments(event, state);
@@ -45,6 +48,16 @@ export function accumulateStreamToolCalls(
         case 'response.done':
             captureFinal(event, state);
             break;
+        case 'response.incomplete':
+            captureFinal(event, state);
+            state.incompleteReason =
+                event.response?.incomplete_details?.reason ?? 'unknown';
+            break;
+        case 'response.failed':
+            assertResponseSucceeded({ ...event.response, status: 'failed' });
+            break;
+        case 'error':
+            throw new Error(event.message ?? 'The response stream failed');
     }
 }
 

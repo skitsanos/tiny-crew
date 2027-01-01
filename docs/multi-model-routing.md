@@ -107,8 +107,9 @@ When determining which model to use for an operation:
 
 1. **Agent's preferredModel** (for task_execution/tool_synthesis only)
 2. **ModelRouter's purpose-specific model** (if configured)
-3. **ModelRouter's defaultModel**
-4. **Hardcoded fallback**: `gpt-4o-mini`
+3. **Agent's model**
+4. **ModelRouter's defaultModel**: the crew's `model`, then `DEFAULT_MODEL`, unless you pass your own router
+5. **Hardcoded fallback**: `gpt-4o-mini`
 
 ## Default Model Fallback
 
@@ -116,8 +117,9 @@ When no environment variables are set and no explicit configuration is provided,
 
 **Complete fallback chain:**
 1. Purpose-specific env var (e.g., `MODEL_TASK_EXECUTION`)
-2. `DEFAULT_MODEL` env var
-3. Hardcoded fallback: `gpt-4o-mini`
+2. The `model` of the agent or crew
+3. `DEFAULT_MODEL` env var
+4. Hardcoded fallback: `gpt-4o-mini`
 
 ## Model Name Validation
 
@@ -195,8 +197,8 @@ With routing, you use the cheaper model for 20 of 31 LLM calls.
 class ModelRouter {
     constructor(config?: ModelRouterConfig);
 
-    // Create from environment variables
-    static fromEnv(): ModelRouter;
+    // Create from environment variables. The argument replaces DEFAULT_MODEL
+    static fromEnv(defaultModel?: string): ModelRouter;
 
     // Get model for a specific purpose
     getModel(purpose: ModelPurpose): string;

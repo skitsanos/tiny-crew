@@ -7,7 +7,7 @@ The Agent class provides built-in conversation history management for multi-turn
 When creating an agent, you can configure history management:
 
 ```typescript
-import { Agent } from '@tinycrew/Agent';
+import { Agent } from 'tiny-crew/Agent';
 import OpenAI from 'openai';
 
 const agent = new Agent(
@@ -95,7 +95,7 @@ agent.addToHistory({ role: 'assistant', content: 'Custom response' });
 
 ### clearHistory()
 
-Remove all messages from history:
+Remove all messages from history, and the summary of earlier ones:
 
 ```typescript
 agent.clearHistory();
@@ -107,7 +107,7 @@ console.log(agent.getHistoryLength()); // 0
 Replace the entire history (useful for restoring state):
 
 ```typescript
-const savedHistory = [
+const savedHistory: ConversationMessage[] = [
     { role: 'user', content: 'Previous conversation' },
     { role: 'assistant', content: 'Previous response' }
 ];
@@ -180,7 +180,7 @@ You can manually trigger summarization at any time:
 
 ```typescript
 // Summarize history, keeping the last 10 messages
-const summary = await agent.summarizeHistory();
+await agent.summarizeHistory();
 
 // Keep more recent messages
 const summary = await agent.summarizeHistory(20);
@@ -200,7 +200,7 @@ const summary = await agent.summarizeHistory(20);
 
 1. **Preserves system messages**: The initial system prompt is never summarized
 2. **Keeps recent messages**: The last N messages remain intact for immediate context
-3. **Cumulative summaries**: New summaries build on previous summaries
+3. **Cumulative summaries**: A new summary includes the previous one and replaces it
 4. **Fallback behavior**: If summarization fails, falls back to simple trimming
 
 ```typescript
@@ -242,7 +242,7 @@ agent.on(AgentEvent.HISTORY_SUMMARIZED, (data) => {
 The agent emits events for history changes:
 
 ```typescript
-import { AgentEvent } from '@tinycrew/utils/types';
+import { AgentEvent } from 'tiny-crew/utils/types';
 
 // When a message is added
 agent.on(AgentEvent.MESSAGE_ADDED, (data) => {
@@ -283,7 +283,7 @@ interface ConversationMessage {
 ## Example: Persistent Conversation
 
 ```typescript
-import { Agent } from '@tinycrew/Agent';
+import { Agent } from 'tiny-crew/Agent';
 import OpenAI from 'openai';
 
 async function main() {

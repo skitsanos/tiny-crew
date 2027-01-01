@@ -1,156 +1,186 @@
 /**
  * HTML parsing helpers for WebScrapeTool.
  *
- * The heavy parsing dependencies (jsdom, cheerio) are optional and loaded
- * dynamically here so the rest of the tool can be imported without them.
+ * The parsing libraries (cheerio, jsdom) are optional and slow to load, so they
+ * are only imported once a page actually has to be parsed. Their types may be
+ * missing too, so the parts used here are declared below, and `as string` keeps
+ * the compiler from looking up the imports.
  */
 
-import type Logger from '@tinycrew/utils/logger';
+import { createRequire } from 'node:module';
 
-// Optional dependencies - loaded dynamically
-let JSDOM: typeof import('jsdom').JSDOM | null = null;
-let cheerio: typeof import('cheerio') | null = null;
+import type Logger from '../../utils/logger';
 
-// Type imports for cheerio
-type CheerioAPI = import('cheerio').CheerioAPI;
-type DomElement = import('domhandler').Element;
+export const SCRAPE_TYPES = [
+    'text',
+    'html',
+    'table',
+    'links',
+    'images',
+    'metadata',
+] as const;
 
-try {
-    JSDOM = (await import('jsdom')).JSDOM;
-} catch {
-    // jsdom not available
+export type ScrapeType = (typeof SCRAPE_TYPES)[number];
+
+export interface ParseOptions {
+    type: ScrapeType;
+    /** CSS selector for `text` and `html`; empty for the whole page */
+    selector: string;
+    /** Query with a full DOM (jsdom); only makes a difference with a selector */
+    parseDom: boolean;
+    logger: Logger;
 }
 
-try {
-    cheerio = await import('cheerio');
-} catch {
-    // cheerio not available
+type ElementCallback<T> = (index: number, element: unknown) => T;
+
+interface CheerioSelection {
+    text(): string;
+    attr(name: string): string | undefined;
+    first(): CheerioSelection;
+    find(selector: string): CheerioSelection;
+    each(callback: ElementCallback<void>): unknown;
+    map(callback: ElementCallback<string>): { get(): string[] };
 }
 
-export type ScrapeType =
-    | 'text'
-    | 'html'
-    | 'table'
-    | 'links'
-    | 'images'
-    | 'metadata';
+interface CheerioAPI {
+    (target: unknown): CheerioSelection;
+    html(element: unknown): string;
+}
+
+interface CheerioModule {
+    load(html: string): CheerioAPI;
+}
+
+interface DomElement {
+    outerHTML: string;
+    textContent: string | null;
+}
+
+interface JsdomModule {
+    JSDOM: new (
+        html: string,
+        options: { url: string },
+    ) => {
+        window: {
+            document: {
+                body: DomElement;
+                querySelectorAll(selector: string): Iterable<DomElement>;
+            };
+        };
+    };
+}
+
+type Parser = (html: string, finalUrl: string) => unknown;
+
+const require = createRequire(import.meta.url);
+
+function isInstalled(name: string): boolean {
+    try {
+        require.resolve(name);
+        return true;
+    } catch {
+        return false;
+    }
+}
 
 /** Report which optional parsing dependencies are installed */
 export function getParserAvailability(): {
     available: boolean;
     missing: string[];
 } {
-    const missing: string[] = [];
-    if (!cheerio) missing.push('cheerio');
-    if (!JSDOM) missing.push('jsdom');
-    return { available: cheerio !== null, missing };
+    const missing = ['cheerio', 'jsdom'].filter((name) => !isInstalled(name));
+    return { available: !missing.includes('cheerio'), missing };
 }
 
-/** Throw a helpful error when a required parsing dependency is missing */
-export function assertDependencies(requireJsdom = false): void {
-    if (!cheerio) {
-        throw new Error(
-            'WebScrapeTool requires cheerio. Install it with: bun add cheerio',
-        );
-    }
-    if (requireJsdom && !JSDOM) {
-        throw new Error(
-            'WebScrapeTool with parseDom=true requires jsdom. Install it with: bun add jsdom',
-        );
-    }
+/** Load the library a request needs, and return the function to parse with */
+export async function createParser(options: ParseOptions): Promise<Parser> {
+    const { type, parseDom } = options;
+    return parseDom && (type === 'text' || type === 'html')
+        ? createDomParser(type, options)
+        : createCheerioParser(options);
 }
 
-/** Parse HTML with JSDOM (heavier, full DOM support) */
-export function parseWithDom(
-    html: string,
-    finalUrl: string,
-    selector: string,
-    type: ScrapeType,
-): unknown {
-    const dom = new JSDOM!(html, { url: finalUrl });
-
-    if (type === 'metadata') {
-        return extractMetadata(dom);
-    }
-
-    const document = dom.window.document;
-
-    if (selector) {
-        const elements = document.querySelectorAll(selector);
-        if (type === 'text') {
-            return Array.from(elements)
-                .map((el: Element) => el.textContent?.trim())
-                .filter(Boolean);
-        }
-        if (type === 'html') {
-            return Array.from(elements)
-                .map((el: Element) => (el as HTMLElement).outerHTML)
-                .filter(Boolean);
-        }
-    } else {
-        if (type === 'text') {
-            return document.body.textContent?.trim() || '';
-        }
-        if (type === 'html') {
-            return html;
-        }
-    }
-
-    throw unsupportedCombination(type, true);
-}
-
-/** Parse HTML with Cheerio (lighter, faster) */
-export function parseWithCheerio(
-    html: string,
-    finalUrl: string,
-    selector: string,
-    type: ScrapeType,
-    logger: Logger,
-): unknown {
-    const $ = cheerio!.load(html);
-
-    if (type === 'links') return extractLinks($, finalUrl, logger);
-    if (type === 'images') return extractImages($, finalUrl, logger);
-    if (type === 'table') return extractTables($);
-
-    if (selector) {
-        const elements = $(selector);
-        if (type === 'text') {
-            return elements.map((_, el) => $(el).text().trim()).get();
-        }
-        if (type === 'html') {
-            return elements.map((_, el) => $.html(el)).get();
-        }
-    } else {
-        if (type === 'text') return $('body').text().trim();
-        if (type === 'html') return html;
-    }
-
-    throw unsupportedCombination(type, false);
-}
-
-function unsupportedCombination(type: ScrapeType, parseDom: boolean): Error {
-    return new Error(
-        `Unsupported combination of type: ${type} and parseDom: ${parseDom}`,
+async function createDomParser(
+    type: 'text' | 'html',
+    { selector }: ParseOptions,
+): Promise<Parser> {
+    const { JSDOM }: JsdomModule = await import('jsdom' as string).catch(
+        (cause) => {
+            throw new Error(
+                'WebScrapeTool with parseDom=true requires jsdom. Install it with: bun add jsdom',
+                { cause },
+            );
+        },
     );
+
+    return (html, finalUrl) => {
+        const { document } = new JSDOM(html, { url: finalUrl }).window;
+        if (!selector) {
+            return type === 'html' ? html : document.body.textContent?.trim();
+        }
+        return Array.from(document.querySelectorAll(selector))
+            .map((element) =>
+                type === 'html'
+                    ? element.outerHTML
+                    : element.textContent?.trim(),
+            )
+            .filter(Boolean);
+    };
+}
+
+async function createCheerioParser({
+    type,
+    selector,
+    logger,
+}: ParseOptions): Promise<Parser> {
+    const cheerio: CheerioModule = await import('cheerio' as string).catch(
+        (cause) => {
+            throw new Error(
+                'WebScrapeTool requires cheerio. Install it with: bun add cheerio',
+                { cause },
+            );
+        },
+    );
+
+    return (html, finalUrl) => {
+        const $ = cheerio.load(html);
+        switch (type) {
+            case 'links':
+                return extractLinks($, finalUrl, logger);
+            case 'images':
+                return extractImages($, finalUrl, logger);
+            case 'table':
+                return extractTables($);
+            case 'metadata':
+                return extractMetadata($);
+            case 'html':
+                return selector
+                    ? $(selector)
+                          .map((_, element) => $.html(element))
+                          .get()
+                    : html;
+            case 'text':
+                return selector
+                    ? $(selector)
+                          .map((_, element) => $(element).text().trim())
+                          .get()
+                    : $('body').text().trim();
+        }
+    };
 }
 
 /** Extract metadata (title + meta tags) from the document */
-function extractMetadata(
-    dom: InstanceType<typeof import('jsdom').JSDOM>,
-): Record<string, string> {
+function extractMetadata($: CheerioAPI): Record<string, string> {
     const metadata: Record<string, string> = {};
-    const document = dom.window.document;
 
-    const title = document.querySelector('title')?.textContent;
+    const title = $('title').first().text();
     if (title) metadata.title = title;
 
-    document.querySelectorAll('meta').forEach((meta: Element) => {
-        const name = meta.getAttribute('name') || meta.getAttribute('property');
-        const content = meta.getAttribute('content');
-        if (name && content) {
-            metadata[name] = content;
-        }
+    $('meta').each((_, element) => {
+        const meta = $(element);
+        const name = meta.attr('name') || meta.attr('property');
+        const content = meta.attr('content');
+        if (name && content) metadata[name] = content;
     });
 
     return metadata;
@@ -163,7 +193,7 @@ function extractLinks(
     logger: Logger,
 ): Array<{ text: string; url: string }> {
     const links: Array<{ text: string; url: string }> = [];
-    $('a[href]').each((_, element: DomElement) => {
+    $('a[href]').each((_, element) => {
         const linkElement = $(element);
         const href = linkElement.attr('href') || '';
         const text = linkElement.text().trim();
@@ -183,7 +213,7 @@ function extractImages(
     logger: Logger,
 ): Array<{ alt: string; url: string }> {
     const images: Array<{ alt: string; url: string }> = [];
-    $('img[src]').each((_, element: DomElement) => {
+    $('img[src]').each((_, element) => {
         const imgElement = $(element);
         const src = imgElement.attr('src') || '';
         const alt = imgElement.attr('alt') || '';
@@ -199,15 +229,15 @@ function extractImages(
 /** Extract tables as arrays of rows of cell text */
 function extractTables($: CheerioAPI): Array<Array<Array<string>>> {
     const tables: Array<Array<Array<string>>> = [];
-    $('table').each((_, tableEl: DomElement) => {
+    $('table').each((_, tableEl) => {
         const table: Array<Array<string>> = [];
         $(tableEl)
             .find('tr')
-            .each((_, rowEl: DomElement) => {
+            .each((_, rowEl) => {
                 const row: Array<string> = [];
                 $(rowEl)
                     .find('th, td')
-                    .each((_, cellEl: DomElement) => {
+                    .each((_, cellEl) => {
                         row.push($(cellEl).text().trim());
                     });
                 if (row.length > 0) table.push(row);

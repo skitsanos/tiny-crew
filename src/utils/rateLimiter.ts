@@ -17,9 +17,9 @@ export interface RateLimiterConfig {
     requestsPerMinute?: number;
     /** Maximum tokens per minute (default: 100,000) */
     tokensPerMinute?: number;
-    /** Maximum queue size before rejecting requests (default: 100) */
+    /** Queue size at which `throwOnLimit` rejects new requests (default: 100) */
     maxQueueSize?: number;
-    /** Whether to throw on rate limit or queue (default: false - queue) */
+    /** Reject requests once the queue is full instead of queueing them anyway (default: false) */
     throwOnLimit?: boolean;
 }
 
@@ -56,6 +56,13 @@ export interface RateLimiterStats {
     rateLimitHits: number;
 }
 
+/** A limit that is not above zero would block every request forever */
+function assertPositive(name: string, value: number): void {
+    if (!(value > 0)) {
+        throw new RangeError(`${name} must be greater than 0, got ${value}`);
+    }
+}
+
 /**
  * RateLimiter class implementing token bucket algorithm
  */
@@ -83,6 +90,8 @@ export class RateLimiter {
             maxQueueSize: config.maxQueueSize ?? 100,
             throwOnLimit: config.throwOnLimit ?? false,
         };
+        assertPositive('requestsPerMinute', this.config.requestsPerMinute);
+        assertPositive('tokensPerMinute', this.config.tokensPerMinute);
 
         this.logger = logger ?? new Logger('RateLimiter');
 
@@ -189,9 +198,7 @@ export class RateLimiter {
 
         this.processing = true;
 
-        while (this.queue.length > 0) {
-            const request = this.queue[0];
-
+        for (let request = this.queue[0]; request; request = this.queue[0]) {
             if (this.canProceed(request.estimatedTokens)) {
                 this.queue.shift();
                 this.stats.currentQueueSize = this.queue.length;
@@ -199,12 +206,9 @@ export class RateLimiter {
                 this.updateMinuteStats(request.estimatedTokens);
                 this.stats.totalRequests++;
 
-                try {
-                    const result = await request.execute();
-                    request.resolve(result);
-                } catch (error) {
-                    request.reject(error as Error);
-                }
+                // Start it without waiting: the buckets limit how often
+                // requests start, not how many are in flight.
+                request.execute().then(request.resolve, request.reject);
             } else {
                 const waitTime = this.getWaitTime(request.estimatedTokens);
                 this.logger.debug(
@@ -223,12 +227,19 @@ export class RateLimiter {
     /**
      * Execute a function with rate limiting
      * @param fn - Function to execute
-     * @param estimatedTokens - Estimated tokens for this request
+     * @param requestedTokens - Estimated tokens for this request
      */
     async execute<T>(
         fn: () => Promise<T>,
-        estimatedTokens: number = 1000,
+        requestedTokens: number = 1000,
     ): Promise<T> {
+        // The bucket never holds more than one minute's budget, so a larger
+        // request can only ever run against a full bucket.
+        const estimatedTokens = Math.min(
+            requestedTokens,
+            this.tokenBucket.maxTokens,
+        );
+
         // Check if we can proceed immediately
         if (this.canProceed(estimatedTokens) && this.queue.length === 0) {
             this.consume(estimatedTokens);
@@ -244,8 +255,9 @@ export class RateLimiter {
                     `Rate limiter queue full (${this.config.maxQueueSize} requests)`,
                 );
             }
-            // Wait for queue to clear
-            this.logger.warn(`Queue full, waiting for space...`);
+            this.logger.warn(
+                `Queue is over its configured size (${this.config.maxQueueSize})`,
+            );
         }
 
         // Queue the request
@@ -317,9 +329,6 @@ export function estimateTokens(input: string | object): number {
 }
 
 // Re-exported here to preserve the original import surface of this module.
-export {
-    type RateLimitedClient,
-    withRateLimit,
-} from './withRateLimit';
+export { type RateLimitedClient, withRateLimit } from './withRateLimit';
 
 export default RateLimiter;

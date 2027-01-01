@@ -1,9 +1,10 @@
 import { afterAll, beforeAll, expect, it } from 'bun:test';
+
 import { WebScrapeTool } from '@tinycrew/Tools/WebScrapeTool';
 
 const scraper = new WebScrapeTool({
     allowedDomains: ['localhost'],
-    blockedDomains: [],
+    allowPrivateNetworks: true,
 });
 
 const htmlFixture = `<!DOCTYPE html>

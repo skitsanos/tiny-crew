@@ -1,12 +1,15 @@
-import Logger from '@tinycrew/utils/logger';
-import type { Tool, ToolSchema } from '@tinycrew/utils/types';
+import Logger from '../../utils/logger';
+import type { Tool, ToolSchema } from '../../utils/types';
+import { assertPublicHost, isPrivateAddress } from './network';
 import {
-    assertDependencies,
+    createParser,
     getParserAvailability,
-    parseWithCheerio,
-    parseWithDom,
+    SCRAPE_TYPES,
     type ScrapeType,
 } from './parsers';
+
+const REDIRECT_STATUSES = [301, 302, 303, 307, 308];
+const MAX_REDIRECTS = 10;
 
 interface WebScrapeArgs {
     url: string;
@@ -30,6 +33,7 @@ export class WebScrapeTool implements Tool {
     private readonly logger: Logger;
     private readonly allowedDomains: string[] | null;
     private readonly blockedDomains: string[];
+    private readonly allowPrivateNetworks: boolean;
     private readonly maxResponseSize: number;
     private readonly defaultTimeout: number;
     private readonly defaultUserAgent: string;
@@ -38,6 +42,11 @@ export class WebScrapeTool implements Tool {
         options: {
             allowedDomains?: string[];
             blockedDomains?: string[];
+            /**
+             * Allow addresses on this machine and its private networks.
+             * Leave this off for URLs you do not control. Default: false
+             */
+            allowPrivateNetworks?: boolean;
             maxResponseSize?: number;
             defaultTimeout?: number;
             defaultUserAgent?: string;
@@ -47,14 +56,12 @@ export class WebScrapeTool implements Tool {
         // If allowedDomains is provided, only these domains are allowed
         // If null, all domains are allowed except those in blockedDomains
         this.allowedDomains = options.allowedDomains || null;
-        this.blockedDomains = options.blockedDomains || [
-            'localhost',
-            '127.0.0.1',
-            '0.0.0.0',
-            'internal',
-            'private',
-            'local',
-        ];
+        this.allowPrivateNetworks = options.allowPrivateNetworks ?? false;
+        this.blockedDomains =
+            options.blockedDomains ??
+            (this.allowPrivateNetworks
+                ? []
+                : ['localhost', 'internal', 'private', 'local']);
         this.maxResponseSize = options.maxResponseSize || 5 * 1024 * 1024; // 5MB default
         this.defaultTimeout = options.defaultTimeout || 10000; // 10 seconds
         this.defaultUserAgent =
@@ -81,14 +88,7 @@ export class WebScrapeTool implements Tool {
                 },
                 type: {
                     type: 'string',
-                    enum: [
-                        'text',
-                        'html',
-                        'table',
-                        'links',
-                        'images',
-                        'metadata',
-                    ],
+                    enum: [...SCRAPE_TYPES],
                     description: 'Type of content to extract',
                     default: 'text',
                 },
@@ -133,7 +133,13 @@ export class WebScrapeTool implements Tool {
                 return false;
             }
 
-            const hostname = parsedUrl.hostname.toLowerCase();
+            // The URL parser has lowercased it and normalized IP addresses
+            const hostname = parsedUrl.hostname.replace(/\.$/, '');
+
+            if (!this.allowPrivateNetworks && isPrivateAddress(hostname)) {
+                this.logger.warn(`Private network address: ${hostname}`);
+                return false;
+            }
 
             // Check for blocked domains
             for (const blockedDomain of this.blockedDomains) {
@@ -179,12 +185,7 @@ export class WebScrapeTool implements Tool {
             return false;
         }
 
-        if (
-            args.type &&
-            !['text', 'html', 'table', 'links', 'images', 'metadata'].includes(
-                args.type,
-            )
-        ) {
+        if (args.type && !SCRAPE_TYPES.includes(args.type)) {
             this.logger.warn(`Invalid type: ${args.type}`);
             return false;
         }
@@ -214,56 +215,75 @@ export class WebScrapeTool implements Tool {
         timeout: number,
         userAgent: string,
     ): Promise<{ html: string; finalUrl: string }> {
-        const controller = new AbortController();
-        const timer = setTimeout(
-            () => controller.abort(`Request timed out after ${timeout}ms`),
-            timeout,
-        );
-
-        try {
-            const headers = new Headers({
+        const init: RequestInit = {
+            headers: {
                 'User-Agent': userAgent || this.defaultUserAgent,
                 Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
                 'Accept-Language': 'en-US,en;q=0.5',
-            });
+            },
+            // Covers all redirects and reading the body
+            signal: AbortSignal.timeout(timeout),
+        };
 
-            const response = await fetch(url, {
-                headers,
-                signal: controller.signal,
-                redirect: 'follow',
-            });
-
-            if (!response.ok) {
-                throw new Error(
-                    `HTTP error ${response.status}: ${response.statusText}`,
-                );
-            }
-
-            this.assertWithinSizeLimit(response.headers.get('content-length'));
-
-            const html = await response.text();
-            if (html.length > this.maxResponseSize) {
-                throw new Error(
-                    `Response size exceeds maximum allowed size (${this.maxResponseSize} bytes)`,
-                );
-            }
-
-            return { html, finalUrl: response.url || url };
-        } finally {
-            clearTimeout(timer);
-        }
-    }
-
-    /** Throw if the advertised content-length exceeds the configured limit */
-    private assertWithinSizeLimit(contentLength: string | null): void {
-        if (
-            contentLength &&
-            parseInt(contentLength, 10) > this.maxResponseSize
-        ) {
+        const { response, finalUrl } = await this.followRedirects(url, init);
+        if (!response.ok) {
             throw new Error(
-                `Response size exceeds maximum allowed size (${this.maxResponseSize} bytes)`,
+                `HTTP error ${response.status}: ${response.statusText}`,
             );
         }
+        return { html: await this.readBody(response), finalUrl };
+    }
+
+    /**
+     * Fetch a URL, applying the same rules to every redirect target as to the
+     * URL itself.
+     */
+    private async followRedirects(
+        startUrl: string,
+        init: RequestInit,
+    ): Promise<{ response: Response; finalUrl: string }> {
+        let url = startUrl;
+        for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+            if (!this.validateUrl(url)) {
+                throw new Error(`Invalid scraping request for URL: ${url}`);
+            }
+            if (!this.allowPrivateNetworks) {
+                await assertPublicHost(new URL(url).hostname);
+            }
+
+            const response = await fetch(url, { ...init, redirect: 'manual' });
+            const location = response.headers.get('location');
+            if (!REDIRECT_STATUSES.includes(response.status) || !location) {
+                return { response, finalUrl: url };
+            }
+
+            await response.body?.cancel();
+            url = new URL(location, url).href;
+        }
+        throw new Error(`Too many redirects, starting from ${startUrl}`);
+    }
+
+    /** Read a response body, giving up as soon as it exceeds the size limit */
+    private async readBody(response: Response): Promise<string> {
+        const tooLarge = () =>
+            new Error(
+                `Response size exceeds maximum allowed size (${this.maxResponseSize} bytes)`,
+            );
+
+        const contentLength = Number(response.headers.get('content-length'));
+        if (contentLength > this.maxResponseSize) {
+            await response.body?.cancel();
+            throw tooLarge();
+        }
+
+        const chunks: Uint8Array[] = [];
+        let size = 0;
+        for await (const chunk of response.body ?? []) {
+            size += chunk.byteLength;
+            if (size > this.maxResponseSize) throw tooLarge();
+            chunks.push(chunk);
+        }
+        return new TextDecoder().decode(Buffer.concat(chunks));
     }
 
     /**
@@ -274,12 +294,11 @@ export class WebScrapeTool implements Tool {
         selector = 'body',
         type = 'text',
         parseDom = false,
-        timeout = this.defaultTimeout,
+        timeout,
         userAgent = this.defaultUserAgent,
     }: WebScrapeArgs): Promise<unknown> {
         this.logger.debug(`Scraping URL: ${url}`);
-
-        assertDependencies(parseDom);
+        const timeoutMs = timeout > 0 ? timeout : this.defaultTimeout;
 
         if (
             !this.validateInput({
@@ -287,26 +306,30 @@ export class WebScrapeTool implements Tool {
                 selector,
                 type,
                 parseDom,
-                timeout,
+                timeout: timeoutMs,
                 userAgent,
             })
         ) {
             throw new Error(`Invalid scraping request for URL: ${url}`);
         }
 
+        const parse = await createParser({
+            type,
+            selector,
+            parseDom,
+            logger: this.logger,
+        });
+
         try {
             const { html, finalUrl } = await this.fetchHtml(
                 url,
-                timeout || this.defaultTimeout,
+                timeoutMs,
                 userAgent,
             );
-
-            return parseDom
-                ? parseWithDom(html, finalUrl, selector, type)
-                : parseWithCheerio(html, finalUrl, selector, type, this.logger);
+            return parse(html, finalUrl);
         } catch (error: any) {
             this.logger.error(`Error scraping ${url}: ${error}`);
-            throw this.normalizeError(error, url, timeout);
+            throw this.normalizeError(error, url, timeoutMs);
         }
     }
 
@@ -317,10 +340,8 @@ export class WebScrapeTool implements Tool {
                 `Network error while fetching ${url}: ${error.message}`,
             );
         }
-        if (error.name === 'AbortError') {
-            return new Error(
-                `Request timeout after ${timeout || this.defaultTimeout}ms`,
-            );
+        if (error.name === 'TimeoutError' || error.name === 'AbortError') {
+            return new Error(`Request timeout after ${timeout}ms`);
         }
         if (error instanceof DOMException && error.name === 'SyntaxError') {
             return new Error(`Error parsing HTML from ${url}`);

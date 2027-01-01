@@ -3,7 +3,9 @@
  */
 
 import { describe, expect, it } from 'bun:test';
+
 import type OpenAI from 'openai';
+
 import { Agent } from '../src/Agent';
 import { AgentEvent } from '../src/utils/types';
 
@@ -236,8 +238,8 @@ describe('Agent Conversation Summarization', () => {
 
             const history = agent.getHistory();
             // First message should still be the original system message
-            expect(history[0].role).toBe('system');
-            expect(history[0].content).toBe('System instructions');
+            expect(history[0]?.role).toBe('system');
+            expect(history[0]?.content).toBe('System instructions');
         });
 
         it('emits HISTORY_SUMMARIZED event', async () => {

@@ -6,28 +6,28 @@
  * keeps the side effects (storing results, updating chat history, events).
  */
 
-import type { MemoryStore } from '@tinycrew/Memory';
-import type { ModelRouter } from '@tinycrew/ModelRouter';
-import type Logger from '@tinycrew/utils/logger';
-import {
-    buildMessage,
-    extractTextFromResponse,
-    toResponseInputItem,
-} from '@tinycrew/utils/responseHelpers';
-import { withRetry } from '@tinycrew/utils/retry';
-import type { ConversationMessage } from '@tinycrew/utils/types';
 import type OpenAI from 'openai';
 import type { ResponseInputItem } from 'openai/resources/responses/responses';
+
+import type { MemoryStore } from '../Memory';
+import type { ModelRouter } from '../ModelRouter';
+import {
+    buildMessage,
+    type GenerationParams,
+    requestText,
+    toResponseInputItem,
+} from '../utils/responseHelpers';
+import { fillTemplate } from '../utils/template';
+import type { ConversationMessage } from '../utils/types';
 
 export interface SynthesisDeps {
     client: OpenAI;
     modelRouter: ModelRouter;
     memoryStore: MemoryStore;
-    logger: Logger;
     crewId: string;
     goal: string;
     /** Optional generation params (temperature/max_output_tokens/reasoning) */
-    generationParams: Record<string, unknown>;
+    generationParams: GenerationParams;
 }
 
 /** Concatenate all stored task results into a prompt-ready block */
@@ -68,18 +68,11 @@ export async function generateFinalResponse(
         buildMessage('user', finalAnswerPrompt),
     ];
 
-    const response = await withRetry(
-        () =>
-            deps.client.responses.create({
-                model: deps.modelRouter.getModel('final_response'),
-                input,
-                ...deps.generationParams,
-            }),
-        deps.logger,
-        'crew:final-response',
-    );
-
-    return extractTextFromResponse(response);
+    return requestText(deps.client, {
+        model: deps.modelRouter.getModel('final_response'),
+        input,
+        ...deps.generationParams,
+    });
 }
 
 /** Generate a comprehensive summary addressing the crew goal */
@@ -89,20 +82,14 @@ export async function generateGoalSummary(
 ): Promise<string> {
     const allResults = await gatherResults(deps);
 
-    const summaryPrompt = summarizationPrompt
-        .replace('{goal}', deps.goal)
-        .replace('{results}', allResults);
+    const summaryPrompt = fillTemplate(summarizationPrompt, {
+        goal: deps.goal,
+        results: allResults,
+    });
 
-    const response = await withRetry(
-        () =>
-            deps.client.responses.create({
-                model: deps.modelRouter.getModel('goal_achievement'),
-                input: [buildMessage('user', summaryPrompt)],
-                ...deps.generationParams,
-            }),
-        deps.logger,
-        'crew:summary',
-    );
-
-    return extractTextFromResponse(response);
+    return requestText(deps.client, {
+        model: deps.modelRouter.getModel('goal_achievement'),
+        input: [buildMessage('user', summaryPrompt)],
+        ...deps.generationParams,
+    });
 }

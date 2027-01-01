@@ -3,6 +3,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test';
+
 import { Agent } from '@tinycrew/Agent';
 import {
     getDefaultMessageBus,

@@ -3,6 +3,7 @@
  */
 
 import { beforeEach, describe, expect, it, mock } from 'bun:test';
+
 import { Agent } from '@tinycrew/Agent';
 import { AgentEvent, type StreamChunk } from '@tinycrew/utils/types';
 
@@ -86,8 +87,8 @@ describe('Agent Streaming', () => {
 
             const textChunks = chunks.filter((c) => c.type === 'text');
             expect(textChunks.length).toBe(2);
-            expect(textChunks[0].content).toBe('Hello');
-            expect(textChunks[1].content).toBe(' there!');
+            expect(textChunks[0]?.content).toBe('Hello');
+            expect(textChunks[1]?.content).toBe(' there!');
         });
 
         it('yields a done chunk at the end', async () => {

@@ -1,13 +1,25 @@
 import { randomUUID } from 'node:crypto';
 import EventEmitter from 'node:events';
-import type { ModelRouter } from '@tinycrew/ModelRouter';
-import Logger from '@tinycrew/utils/logger';
+
+import dedent from 'dedent';
+import type OpenAI from 'openai';
+import { zodTextFormat } from 'openai/helpers/zod';
+import type {
+    Response,
+    ResponseCreateParamsNonStreaming,
+    ResponseInputItem,
+} from 'openai/resources/responses/responses';
+
+import type { ModelRouter } from '../ModelRouter';
+import { toError } from '../utils/errors';
+import Logger from '../utils/logger';
 import {
+    assertResponseSucceeded,
     buildMessage,
     extractTextFromResponse,
+    generationParams,
     toResponseInputItem,
-} from '@tinycrew/utils/responseHelpers';
-import { withRetry } from '@tinycrew/utils/retry';
+} from '../utils/responseHelpers';
 import {
     type AgentConfig,
     AgentEvent,
@@ -22,19 +34,12 @@ import {
     type TaskResult,
     TaskStatus,
     type Tool,
-} from '@tinycrew/utils/types';
-import dedent from 'dedent';
-import type OpenAI from 'openai';
-import { zodTextFormat } from 'openai/helpers/zod';
-import type {
-    Response,
-    ResponseInputItem,
-} from 'openai/resources/responses/responses';
+} from '../utils/types';
 import { summarizeConversation } from './conversation';
 import { ConversationManager } from './conversationManager';
 import type { MessageBus, SendMessageOptions } from './MessageBus';
 import { AgentMessaging } from './messaging';
-import { accumulateStreamToolCalls, createStreamState } from './streaming';
+import { accumulateStreamEvent, createStreamState } from './streaming';
 import {
     buildToolDefinitions,
     buildToolInstruction,
@@ -42,6 +47,40 @@ import {
     extractToolCalls,
     parseToolArguments,
 } from './toolCalling';
+
+const DEFAULT_MAX_TOOL_ROUNDS = 10;
+
+/** One model response: its text and the tool calls it asks for */
+interface Turn {
+    text: string;
+    toolCalls: ExtractedToolCall[];
+    responseId?: string;
+}
+
+interface TaskOutput {
+    text: string;
+    responseId?: string;
+    toolsUsed: string[];
+}
+
+/** Pass a generator through, showing each item to an observer first */
+async function* observe<T, R>(
+    source: AsyncGenerator<T, R, unknown>,
+    observer?: (item: T) => void,
+): AsyncGenerator<T, R, unknown> {
+    try {
+        let next = await source.next();
+        while (!next.done) {
+            observer?.(next.value);
+            yield next.value;
+            next = await source.next();
+        }
+        return next.value;
+    } finally {
+        // Lets the source clean up when the consumer stops early
+        await source.return(undefined as R);
+    }
+}
 
 /**
  * Enhanced Agent class with improved state management and tool handling
@@ -59,7 +98,9 @@ export class Agent extends EventEmitter {
     private readonly client: OpenAI;
     private taskHistory: Map<string, Task>;
     private modelRouter?: ModelRouter;
+    private readonly model?: string;
     private readonly preferredModel?: string;
+    private readonly maxToolRounds: number;
     private readonly responseSchema?: { schema: any; name: string };
 
     /** Conversation history + summarization (multi-turn chats) */
@@ -79,7 +120,9 @@ export class Agent extends EventEmitter {
         this.systemPrompt =
             config.systemPrompt || this.buildDefaultSystemPrompt();
         this.capabilities = config.capabilities || [];
+        this.model = config.model;
         this.preferredModel = config.preferredModel;
+        this.maxToolRounds = config.maxToolRounds ?? DEFAULT_MAX_TOOL_ROUNDS;
         this.responseSchema = config.responseSchema;
         this.llmConfig = {
             model: config.model || process.env.DEFAULT_MODEL || 'gpt-4o-mini',
@@ -117,7 +160,6 @@ export class Agent extends EventEmitter {
                         this.getModelForPurpose('summarization'),
                     temperature: this.llmConfig.temperature,
                     logger: this.logger,
-                    agentName: this.name,
                 }),
         });
 
@@ -136,10 +178,11 @@ export class Agent extends EventEmitter {
 
     /**
      * Get the model for a specific purpose
-     * Priority: preferredModel (for task_execution) > router > llmConfig.model
+     * Priority: preferredModel (task execution and tool synthesis only) >
+     * the router's model for this purpose > the agent's own model >
+     * the router's default > DEFAULT_MODEL
      */
     private getModelForPurpose(purpose: ModelPurpose): string {
-        // For task execution and tool synthesis, prefer the agent's preferred model if set
         if (
             this.preferredModel &&
             (purpose === 'task_execution' || purpose === 'tool_synthesis')
@@ -147,13 +190,15 @@ export class Agent extends EventEmitter {
             return this.preferredModel;
         }
 
-        // Use router if available
-        if (this.modelRouter) {
+        if (this.modelRouter?.hasModelFor(purpose)) {
             return this.modelRouter.getModel(purpose);
         }
 
-        // Fall back to llmConfig
-        return this.llmConfig.model;
+        return (
+            this.model ??
+            this.modelRouter?.getDefaultModel() ??
+            this.llmConfig.model
+        );
     }
 
     /**
@@ -323,16 +368,25 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
      * @returns The agent's response
      */
     async chat(message: string, context: string = ''): Promise<string> {
-        await this.conversation.add({ role: 'user', content: message });
+        const userMessage: ConversationMessage = {
+            role: 'user',
+            content: message,
+        };
+        await this.conversation.add(userMessage);
 
-        const response = await this.performTask(
-            message,
-            context,
-            this.conversation.historyForTask(),
-        );
+        let response: string;
+        try {
+            response = await this.performTask(
+                message,
+                context,
+                this.conversation.historyBefore(userMessage),
+            );
+        } catch (error) {
+            this.conversation.remove(userMessage);
+            throw error;
+        }
 
         await this.conversation.add({ role: 'assistant', content: response });
-
         return response;
     }
 
@@ -345,17 +399,19 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
 
     /**
      * Chat with streaming response. Yields chunks as they arrive from the LLM.
-     * Automatically manages conversation history.
+     * Automatically manages conversation history. Nothing is added to it when
+     * the request fails or the consumer stops reading before the end.
+     *
+     * The stream only runs while it is being iterated.
      *
      * @param message - The user message
      * @param context - Optional additional context to include
-     * @param onChunk - Optional callback for each chunk (alternative to iteration)
+     * @param onChunk - Optional observer, called before each chunk is yielded
      * @yields StreamChunk objects containing text fragments and completion status
      * @returns The complete response text after iteration completes
      *
      * @example
      * ```typescript
-     * // Using async iteration
      * let fullResponse = '';
      * for await (const chunk of agent.chatStream('Hello')) {
      *     if (chunk.content) {
@@ -363,11 +419,6 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
      *         fullResponse += chunk.content;
      *     }
      * }
-     *
-     * // Using callback
-     * const response = await agent.chatStream('Hello', '', (chunk) => {
-     *     process.stdout.write(chunk.content || '');
-     * });
      * ```
      */
     async *chatStream(
@@ -375,33 +426,33 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
         context: string = '',
         onChunk?: (chunk: StreamChunk) => void,
     ): AsyncGenerator<StreamChunk, string, unknown> {
-        // Add user message to history
-        await this.addToHistory({ role: 'user', content: message });
+        const userMessage: ConversationMessage = {
+            role: 'user',
+            content: message,
+        };
+        await this.conversation.add(userMessage);
 
-        let fullResponse = '';
+        let answered = false;
+        try {
+            const { text } = yield* observe(
+                this.runTask(
+                    message,
+                    context,
+                    this.conversation.historyBefore(userMessage),
+                    true,
+                ),
+                onChunk,
+            );
+            answered = true;
+            await this.conversation.add({ role: 'assistant', content: text });
 
-        // Stream the task with history
-        for await (const chunk of this.performTaskStream(
-            message,
-            context,
-            this.conversation.historyForTask(),
-        )) {
-            if (chunk.content) {
-                fullResponse += chunk.content;
-            }
-
-            // Call the optional callback
-            if (onChunk) {
-                onChunk(chunk);
-            }
-
-            yield chunk;
+            const done: StreamChunk = { type: 'done', isComplete: true };
+            onChunk?.(done);
+            yield done;
+            return text;
+        } finally {
+            if (!answered) this.conversation.remove(userMessage);
         }
-
-        // Add assistant response to history
-        await this.addToHistory({ role: 'assistant', content: fullResponse });
-
-        return fullResponse;
     }
 
     /**
@@ -418,268 +469,269 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
         memoryContext: string = '',
         chatHistory: ConversationMessage[] = [],
     ): AsyncGenerator<StreamChunk, string, unknown> {
+        const { text } = yield* this.runTask(
+            taskDescription,
+            memoryContext,
+            chatHistory,
+            true,
+        );
+        yield { type: 'done', isComplete: true };
+        return text;
+    }
+
+    /**
+     * Run a task from start to finish: tracks its status, emits its events and
+     * yields progress. Shared by the streaming and non-streaming entry points.
+     */
+    private async *runTask(
+        taskDescription: string,
+        memoryContext: string,
+        chatHistory: ConversationMessage[],
+        streaming: boolean,
+    ): AsyncGenerator<StreamChunk, TaskOutput, unknown> {
         const task = this.createTask(taskDescription);
         this.updateTaskStatus(task.id, TaskStatus.IN_PROGRESS);
 
         this.logger.info(
-            `Starting streaming task: ${taskDescription.substring(0, 50)}...`,
+            `Starting task: ${taskDescription.substring(0, 50)}...`,
         );
         this.emit(AgentEvent.TASK_STARTED, {
             agent: this.name,
             task: taskDescription,
             taskId: task.id,
             timestamp: Date.now(),
-            streaming: true,
+            ...(streaming ? { streaming } : {}),
         });
 
-        const conversation: ResponseInputItem[] = [];
-        conversation.push(buildMessage('system', this.systemPrompt));
+        let settled = false;
+        try {
+            const output = yield* this.runToolLoop(
+                this.buildConversation(
+                    taskDescription,
+                    memoryContext,
+                    chatHistory,
+                ),
+                streaming,
+            );
+            settled = true;
+            this.completeTask(task, output, streaming);
+            return output;
+        } catch (error) {
+            // A throwing event listener must not turn a finished task around
+            if (!settled) {
+                settled = true;
+                this.failTask(task, toError(error));
+            }
+            throw error;
+        } finally {
+            if (!settled) {
+                this.failTask(
+                    task,
+                    new Error('The stream was closed before the task finished'),
+                );
+            }
+        }
+    }
 
+    private completeTask(
+        task: Task,
+        { text, responseId, toolsUsed }: TaskOutput,
+        streaming: boolean,
+    ): void {
+        this.updateTaskStatus(task.id, TaskStatus.COMPLETED, text);
+
+        if (streaming) {
+            this.emit(AgentEvent.STREAM_END, {
+                agent: this.name,
+                task: task.description,
+                taskId: task.id,
+                fullText: text,
+                toolsUsed,
+                timestamp: Date.now(),
+            });
+        }
+
+        const taskResult: TaskResult = {
+            agent: this.name,
+            task: task.description,
+            result: text,
+            timestamp: Date.now(),
+            metadata: {
+                taskId: task.id,
+                model: this.getModelForPurpose('task_execution'),
+                responseId,
+                toolsUsed: toolsUsed.length > 0 ? toolsUsed : undefined,
+                ...(streaming ? { streaming } : {}),
+            },
+        };
+        this.emit(AgentEvent.TASK_COMPLETED, taskResult);
+    }
+
+    private failTask(task: Task, error: Error): void {
+        this.updateTaskStatus(task.id, TaskStatus.FAILED, undefined, error);
+
+        const taskError: TaskError = {
+            agent: this.name,
+            task: task.description,
+            error,
+            timestamp: Date.now(),
+            metadata: {
+                taskId: task.id,
+                model: this.getModelForPurpose('task_execution'),
+            },
+        };
+        this.emit(AgentEvent.TASK_FAILED, taskError);
+    }
+
+    /** Assemble the input items for the first request of a task */
+    private buildConversation(
+        taskDescription: string,
+        memoryContext: string,
+        chatHistory: ConversationMessage[],
+    ): ResponseInputItem[] {
+        const conversation = [buildMessage('system', this.systemPrompt)];
         if (this.tools.size > 0) {
             conversation.push(
                 buildMessage('system', buildToolInstruction(this.tools)),
             );
         }
-
         if (memoryContext.length > 0) {
             conversation.push(buildMessage('system', memoryContext));
         }
-
-        for (const message of chatHistory) {
-            conversation.push(toResponseInputItem(message));
-        }
-
+        conversation.push(...chatHistory.map(toResponseInputItem));
         conversation.push(buildMessage('user', taskDescription));
+        return conversation;
+    }
 
-        let fullText = '';
+    /**
+     * Query the model, run the tools it asks for and feed the outputs back,
+     * until it answers without calling a tool or runs out of rounds.
+     */
+    private async *runToolLoop(
+        conversation: ResponseInputItem[],
+        streaming: boolean,
+    ): AsyncGenerator<StreamChunk, TaskOutput, unknown> {
         const toolsUsed: string[] = [];
+        let input = conversation;
+        let previousResponseId: string | undefined;
 
-        try {
-            // Stream the response
-            const { text, toolCalls, responseId } =
-                yield* this.streamResponse(conversation);
-            fullText = text;
+        for (let round = 0; ; round++) {
+            const request = this.buildRequest(input, round, previousResponseId);
+            const turn = streaming
+                ? yield* this.streamTurn(request)
+                : await this.requestTurn(request);
 
-            // If we have tool calls, execute them and get a follow-up response
-            if (toolCalls.length > 0) {
-                this.logger.info(
-                    `Processing ${toolCalls.length} tool calls from stream`,
-                );
-
-                yield* this.streamToolExecutions(
-                    toolCalls,
-                    conversation,
-                    toolsUsed,
-                );
-
-                // Get synthesis response (non-streaming for tool follow-up to avoid complexity)
-                // Use previous_response_id to maintain structured tool-call context
-                const synthesisResponse = await this.createResponse(
-                    conversation,
-                    false,
-                    responseId,
-                );
-                const synthesisText =
-                    extractTextFromResponse(synthesisResponse);
-
-                // Yield the synthesis as a final chunk
-                if (synthesisText) {
-                    fullText = synthesisText;
-                    yield {
-                        type: 'text',
-                        content: synthesisText,
-                        isComplete: false,
-                    };
+            if (turn.toolCalls.length === 0 || round >= this.maxToolRounds) {
+                if (!turn.text) {
+                    this.logger.warn('The model returned no text');
                 }
+                return {
+                    text: turn.text,
+                    responseId: turn.responseId,
+                    toolsUsed,
+                };
             }
 
-            // Final completion signal
-            yield {
-                type: 'done',
-                isComplete: true,
-            };
-
-            this.emit(AgentEvent.STREAM_END, {
-                agent: this.name,
-                task: taskDescription,
-                taskId: task.id,
-                fullText,
-                toolsUsed,
-                timestamp: Date.now(),
-            });
-
-            this.updateTaskStatus(task.id, TaskStatus.COMPLETED, fullText);
-
-            const taskResult: TaskResult = {
-                agent: this.name,
-                task: taskDescription,
-                result: fullText,
-                timestamp: Date.now(),
-                metadata: {
-                    taskId: task.id,
-                    model: this.llmConfig.model,
-                    toolsUsed: toolsUsed.length > 0 ? toolsUsed : undefined,
-                    streaming: true,
-                },
-            };
-
-            this.emit(AgentEvent.TASK_COMPLETED, taskResult);
-            return fullText;
-        } catch (error) {
-            this.logger.error(`Error in streaming task: ${error}`);
-            this.updateTaskStatus(
-                task.id,
-                TaskStatus.FAILED,
-                undefined,
-                error instanceof Error ? error : new Error(String(error)),
-            );
-
-            const taskError: TaskError = {
-                agent: this.name,
-                task: taskDescription,
-                error:
-                    error instanceof Error ? error : new Error(String(error)),
-                timestamp: Date.now(),
-                metadata: { taskId: task.id },
-            };
-
-            this.emit(AgentEvent.TASK_FAILED, taskError);
-            throw error;
+            // previous_response_id keeps the conversation and the calls on the
+            // API side, so only the outputs need to be sent.
+            input = yield* this.runToolCalls(turn.toolCalls);
+            toolsUsed.push(...turn.toolCalls.map((call) => call.name));
+            previousResponseId = turn.responseId;
         }
     }
 
-    /**
-     * Internal method to stream a response and collect tool calls
-     */
-    /**
-     * Execute streamed tool calls, yielding start/end chunks and appending the
-     * function_call_output items to the conversation for synthesis.
-     */
-    private async *streamToolExecutions(
-        toolCalls: ExtractedToolCall[],
-        conversation: ResponseInputItem[],
-        toolsUsed: string[],
-    ): AsyncGenerator<StreamChunk, void, unknown> {
-        for (const tc of toolCalls) {
-            yield {
-                type: 'tool_call_start',
-                toolName: tc.name,
-                toolCallId: tc.call_id,
-                isComplete: false,
-            };
-
-            toolsUsed.push(tc.name);
-            const output = await this.runToolToString(tc);
-
-            yield {
-                type: 'tool_call_end',
-                toolName: tc.name,
-                toolCallId: tc.call_id,
-                content: output,
-                isComplete: false,
-            };
-
-            conversation.push({
-                type: 'function_call_output',
-                call_id: tc.call_id,
-                output,
-            } as ResponseInputItem);
-        }
-    }
-
-    /** Run a single tool call and return its output serialized to a string */
-    private async runToolToString(tc: ExtractedToolCall): Promise<string> {
-        const parseResult = parseToolArguments(tc.arguments);
-        if (!parseResult.success) {
-            return JSON.stringify({
-                error: 'Invalid JSON arguments',
-                details: parseResult.error,
-            });
-        }
-
-        try {
-            const result = await this.executeTool(tc.name, parseResult.args);
-            return typeof result === 'string' ? result : JSON.stringify(result);
-        } catch (error) {
-            return JSON.stringify({
-                error: error instanceof Error ? error.message : String(error),
-            });
-        }
-    }
-
-    /** Build the streaming responses.create request payload */
-    private buildStreamRequest(
-        conversation: ResponseInputItem[],
-    ): Record<string, any> {
-        const request: Record<string, any> = {
-            model: this.getModelForPurpose('task_execution'),
-            input: conversation,
-            stream: true,
+    /** Build the request for a task's first turn, or for a tool follow-up */
+    private buildRequest(
+        input: ResponseInputItem[],
+        round: number,
+        previousResponseId?: string,
+    ): ResponseCreateParamsNonStreaming {
+        const request: ResponseCreateParamsNonStreaming = {
+            model: this.getModelForPurpose(
+                round === 0 ? 'task_execution' : 'tool_synthesis',
+            ),
+            input,
+            ...generationParams(this.llmConfig),
         };
 
-        this.applyGenerationParams(request);
+        if (previousResponseId) {
+            request.previous_response_id = previousResponseId;
+        }
+
+        if (this.responseSchema) {
+            request.text = {
+                format: zodTextFormat(
+                    this.responseSchema.schema,
+                    this.responseSchema.name,
+                ),
+            };
+        }
 
         if (this.tools.size > 0) {
             request.tools = buildToolDefinitions(this.tools);
-            request.tool_choice = 'auto';
+            // Out of rounds: make the model answer with what it has
+            request.tool_choice = round < this.maxToolRounds ? 'auto' : 'none';
         }
 
         return request;
     }
 
-    /** Apply shared generation params (temperature, token limit, reasoning) */
-    private applyGenerationParams(request: Record<string, any>): void {
-        if (this.llmConfig.temperature !== undefined) {
-            request.temperature = this.llmConfig.temperature;
-        }
-        if (this.llmConfig.maxTokens !== undefined) {
-            request.max_output_tokens = this.llmConfig.maxTokens;
-        }
-        if (this.llmConfig.reasoningEffort) {
-            request.reasoning = { effort: this.llmConfig.reasoningEffort };
-        }
+    /** Get a complete response */
+    private async requestTurn(
+        request: ResponseCreateParamsNonStreaming,
+    ): Promise<Turn> {
+        const response = await this.createResponse(request);
+        return {
+            text: extractTextFromResponse(response),
+            toolCalls: extractToolCalls(response.output ?? []),
+            responseId: response.id,
+        };
     }
 
-    private async *streamResponse(
-        conversation: ResponseInputItem[],
-    ): AsyncGenerator<
-        StreamChunk,
-        {
-            text: string;
-            toolCalls: ExtractedToolCall[];
-            responseId?: string;
-        },
-        unknown
-    > {
-        this.logger.debug('Starting streaming request');
-        const stream = await this.client.responses.create(
-            this.buildStreamRequest(conversation),
-        );
+    private async createResponse(
+        request: ResponseCreateParamsNonStreaming,
+    ): Promise<Response> {
+        this.logger.debug('Request:', request);
+        const response = await this.client.responses.create(request);
+        assertResponseSucceeded(response);
+        if (response.status === 'incomplete') {
+            this.warnIncomplete(response.incomplete_details?.reason);
+        }
+        return response;
+    }
+
+    /** Get a response as a stream, yielding its text as it arrives */
+    private async *streamTurn(
+        request: ResponseCreateParamsNonStreaming,
+    ): AsyncGenerator<StreamChunk, Turn, unknown> {
+        this.logger.debug('Streaming request:', request);
+        const stream = await this.client.responses.create({
+            ...request,
+            stream: true,
+        });
 
         const state = createStreamState();
-
-        for await (const event of stream as unknown as AsyncIterable<any>) {
-            // Only text deltas are yielded; tool-call events are accumulated.
-            if (event.type === 'response.output_text.delta') {
-                const delta = event.delta || '';
-                state.fullText += delta;
-
-                const chunk: StreamChunk = {
-                    type: 'text',
-                    content: delta,
-                    isComplete: false,
-                };
-
-                this.emit(AgentEvent.STREAM_CHUNK, {
-                    agent: this.name,
-                    chunk,
-                    timestamp: Date.now(),
-                });
-
-                yield chunk;
-            } else {
-                accumulateStreamToolCalls(event, state);
+        for await (const event of stream) {
+            if (event.type !== 'response.output_text.delta') {
+                accumulateStreamEvent(event, state);
+                continue;
             }
+
+            state.fullText += event.delta;
+            const chunk: StreamChunk = {
+                type: 'text',
+                content: event.delta,
+                isComplete: false,
+            };
+            this.emit(AgentEvent.STREAM_CHUNK, {
+                agent: this.name,
+                chunk,
+                timestamp: Date.now(),
+            });
+            yield chunk;
+        }
+        if (state.incompleteReason) {
+            this.warnIncomplete(state.incompleteReason);
         }
 
         return {
@@ -687,6 +739,69 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
             toolCalls: state.toolCalls,
             responseId: state.responseId,
         };
+    }
+
+    private warnIncomplete(reason = 'unknown'): void {
+        this.logger.warn(`The response was cut short (reason: ${reason})`);
+    }
+
+    /** Run tool calls in order, returning the items that report their outputs */
+    private async *runToolCalls(
+        toolCalls: ExtractedToolCall[],
+    ): AsyncGenerator<StreamChunk, ResponseInputItem[], unknown> {
+        const outputs: ResponseInputItem[] = [];
+        for (const call of toolCalls) {
+            yield {
+                type: 'tool_call_start',
+                toolName: call.name,
+                toolCallId: call.call_id,
+                isComplete: false,
+            };
+
+            const output = await this.runToolCall(call);
+            outputs.push({
+                type: 'function_call_output',
+                call_id: call.call_id,
+                output,
+            });
+
+            yield {
+                type: 'tool_call_end',
+                toolName: call.name,
+                toolCallId: call.call_id,
+                content: output,
+                isComplete: false,
+            };
+        }
+        return outputs;
+    }
+
+    /**
+     * Run a single tool call. Failures are reported to the model as the call's
+     * output, so that it can correct itself.
+     */
+    private async runToolCall(call: ExtractedToolCall): Promise<string> {
+        const parsed = parseToolArguments(call.arguments);
+        if (!parsed.success) {
+            this.logger.error(
+                `Failed to parse arguments for tool ${call.name}: ${parsed.error}`,
+            );
+            return JSON.stringify({
+                error: 'Invalid JSON arguments',
+                details: parsed.error,
+                rawArguments: call.arguments,
+            });
+        }
+
+        try {
+            const result = await this.executeTool(call.name, parsed.args);
+            // stringify() returns undefined for tools that return nothing
+            return typeof result === 'string'
+                ? result
+                : (JSON.stringify(result) ?? 'null');
+        } catch (error) {
+            return JSON.stringify({ error: toError(error).message });
+        }
     }
 
     /**
@@ -951,207 +1066,6 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
         }
     }
 
-    private async createResponse(
-        conversation: ResponseInputItem[],
-        allowTools: boolean,
-        previousResponseId?: string,
-    ): Promise<Response> {
-        const request: Record<string, any> = {
-            model: this.getModelForPurpose('task_execution'),
-            input: conversation,
-        };
-
-        // Use previous_response_id for tool synthesis to maintain structured context
-        if (previousResponseId) {
-            request.previous_response_id = previousResponseId;
-        }
-
-        this.applyGenerationParams(request);
-
-        // Add structured output format if responseSchema is provided
-        if (this.responseSchema) {
-            request.text = {
-                format: zodTextFormat(
-                    this.responseSchema.schema,
-                    this.responseSchema.name,
-                ),
-            };
-            this.logger.info(
-                `Using structured output schema: ${this.responseSchema.name}`,
-            );
-        }
-
-        if (allowTools && this.tools.size > 0) {
-            const tools = buildToolDefinitions(this.tools);
-            this.logger.info(`Adding ${tools.length} tools to request`);
-            this.logger.debug(
-                `Tools definition:`,
-                JSON.stringify(tools, null, 2),
-            );
-            request.tools = tools;
-            request.tool_choice = 'auto';
-        }
-
-        this.logger.debug(`Full request:`, JSON.stringify(request, null, 2));
-        this.logger.info(`Making responses.create call...`);
-
-        return await withRetry(
-            () => this.client.responses.create(request),
-            this.logger,
-            `responses.create (${this.name})`,
-        );
-    }
-
-    /** Execute tool calls (non-streaming) into function_call_output items */
-    private async executeToolCalls(
-        toolCalls: ExtractedToolCall[],
-        toolsUsed: string[],
-    ): Promise<ResponseInputItem[]> {
-        const toolOutputs: ResponseInputItem[] = [];
-        for (const tc of toolCalls) {
-            toolsUsed.push(tc.name);
-            const output = await this.runToolCallLogged(tc);
-            toolOutputs.push({
-                type: 'function_call_output',
-                call_id: tc.call_id,
-                output,
-            } as ResponseInputItem);
-        }
-        return toolOutputs;
-    }
-
-    /** Run one tool call with logging, returning its serialized output */
-    private async runToolCallLogged(tc: ExtractedToolCall): Promise<string> {
-        const parseResult = parseToolArguments(tc.arguments);
-
-        this.logger.info(`Executing tool: ${tc.name}`, {
-            agent: this.name,
-            toolCallId: tc.call_id,
-            arguments: parseResult.success
-                ? parseResult.args
-                : '<parse failed>',
-        });
-
-        if (!parseResult.success) {
-            // Surface argument parsing failure to the model so it can retry
-            this.logger.error(
-                `Failed to parse arguments for tool ${tc.name}:`,
-                { error: parseResult.error },
-            );
-            return JSON.stringify({
-                error: 'Invalid JSON arguments',
-                details: parseResult.error,
-                rawArguments: tc.arguments,
-            });
-        }
-
-        try {
-            const result = await this.executeTool(tc.name, parseResult.args);
-            return typeof result === 'string' ? result : JSON.stringify(result);
-        } catch (error) {
-            const errorMessage =
-                error instanceof Error ? error.message : String(error);
-            this.logger.error(`Tool execution failed: ${tc.name}`, {
-                error: errorMessage,
-            });
-            return JSON.stringify({ error: errorMessage });
-        }
-    }
-
-    private async runResponseWorkflow(
-        conversation: ResponseInputItem[],
-        _taskDescription: string = '',
-    ): Promise<{ text: string; response: Response; toolsUsed: string[] }> {
-        const toolsUsed: string[] = [];
-
-        this.logger.info(
-            `Starting response workflow with ${this.tools.size} tools available`,
-        );
-
-        // Step 1: Get initial response with potential tool calls
-        const response = await this.createResponse(
-            conversation,
-            this.tools.size > 0,
-        );
-
-        this.logger.info(`Got initial response, checking for tool calls...`);
-
-        // Step 2: Extract tool calls from the response (handle both function_call items and message-embedded tool calls)
-        this.logger.debug(
-            `Full response output:`,
-            JSON.stringify(response.output, null, 2),
-        );
-
-        const toolCalls = extractToolCalls(response.output ?? []);
-
-        this.logger.info(
-            `Extracted ${toolCalls.length} tool calls from response`,
-        );
-
-        // Step 3: If no tools called, return the response immediately
-        if (toolCalls.length === 0) {
-            const text = extractTextFromResponse(response);
-            if (this.tools.size > 0 && !text) {
-                this.logger.warn(
-                    `No tool calls found and no text response. Available tools: ${Array.from(this.tools.keys()).join(', ')}`,
-                );
-            }
-            return {
-                text,
-                response,
-                toolsUsed,
-            };
-        }
-
-        this.logger.info(`Found ${toolCalls.length} tool calls to execute`);
-
-        // Step 4: Execute all tool calls and prepare outputs for the model
-        const toolOutputs = await this.executeToolCalls(toolCalls, toolsUsed);
-
-        // Step 5: Send tool outputs back to the model for synthesis
-        this.logger.info(
-            `Sending ${toolOutputs.length} tool outputs back to model for synthesis`,
-        );
-
-        // Use previous_response_id to maintain structured context.
-        // This preserves the full function_call items (name, args, call_id) from the
-        // initial response, allowing the model to deterministically align outputs to tools.
-        // The input only needs the function_call_output items - the API handles context.
-        const finalResponse = await withRetry(
-            () =>
-                this.client.responses.create({
-                    model: this.getModelForPurpose('tool_synthesis'),
-                    previous_response_id: response.id, // Preserves structured tool-call context
-                    input: toolOutputs, // Only the function_call_output items
-                    ...(this.llmConfig.temperature !== undefined
-                        ? { temperature: this.llmConfig.temperature }
-                        : {}),
-                    ...(this.llmConfig.maxTokens !== undefined
-                        ? { max_output_tokens: this.llmConfig.maxTokens }
-                        : {}),
-                    ...(this.llmConfig.reasoningEffort
-                        ? {
-                              reasoning: {
-                                  effort: this.llmConfig.reasoningEffort,
-                              },
-                          }
-                        : {}),
-                }),
-            this.logger,
-            `responses.create follow-up (${this.name})`,
-        );
-
-        this.logger.info(
-            `Tool execution and synthesis completed. Tools used: ${toolsUsed.join(', ')}`,
-        );
-
-        return {
-            text: extractTextFromResponse(finalResponse),
-            response: finalResponse,
-            toolsUsed,
-        };
-    }
-
     /**
      * Perform a task with optional memory context and chat history
      * @param taskDescription - The task to perform
@@ -1163,90 +1077,15 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
         memoryContext: string = '',
         chatHistory: ConversationMessage[] = [],
     ): Promise<string> {
-        const task = this.createTask(taskDescription);
-        this.updateTaskStatus(task.id, TaskStatus.IN_PROGRESS);
-
-        this.logger.info(
-            `Starting task performance: ${taskDescription.substring(0, 50)}...`,
+        const run = this.runTask(
+            taskDescription,
+            memoryContext,
+            chatHistory,
+            false,
         );
-        this.emit(AgentEvent.TASK_STARTED, {
-            agent: this.name,
-            task: taskDescription,
-            taskId: task.id,
-            timestamp: Date.now(),
-        });
-
-        const conversation: ResponseInputItem[] = [];
-        conversation.push(buildMessage('system', this.systemPrompt));
-
-        if (this.tools.size > 0) {
-            conversation.push(
-                buildMessage('system', buildToolInstruction(this.tools)),
-            );
-        }
-
-        if (memoryContext.length > 0) {
-            conversation.push(buildMessage('system', memoryContext));
-        }
-
-        for (const message of chatHistory) {
-            conversation.push(toResponseInputItem(message));
-        }
-
-        conversation.push(buildMessage('user', taskDescription));
-
-        this.logger.info(
-            `Built conversation with ${conversation.length} items, starting workflow...`,
-        );
-
-        try {
-            const {
-                text: result,
-                response,
-                toolsUsed,
-            } = await this.runResponseWorkflow(conversation, taskDescription);
-
-            this.updateTaskStatus(task.id, TaskStatus.COMPLETED, result);
-
-            const taskResult: TaskResult = {
-                agent: this.name,
-                task: taskDescription,
-                result,
-                timestamp: Date.now(),
-                metadata: {
-                    taskId: task.id,
-                    model: this.llmConfig.model,
-                    responseId: response.id,
-                    toolsUsed: toolsUsed.length > 0 ? toolsUsed : undefined,
-                },
-            };
-
-            this.emit(AgentEvent.TASK_COMPLETED, taskResult);
-            return result;
-        } catch (error) {
-            this.logger.error(`Error performing task: ${error}`);
-            this.updateTaskStatus(
-                task.id,
-                TaskStatus.FAILED,
-                undefined,
-                error instanceof Error ? error : new Error(String(error)),
-            );
-
-            const taskError: TaskError = {
-                agent: this.name,
-                task: taskDescription,
-                error:
-                    error instanceof Error ? error : new Error(String(error)),
-                timestamp: Date.now(),
-                metadata: {
-                    taskId: task.id,
-                    model: this.llmConfig.model,
-                },
-            };
-
-            this.emit(AgentEvent.TASK_FAILED, taskError);
-            throw error;
-        }
+        let next = await run.next();
+        while (!next.done) next = await run.next();
+        return next.value.text;
     }
 
     /**
@@ -1275,20 +1114,14 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
         `;
 
         try {
-            const reflectionRequest: Record<string, any> = {
+            const reflection = await this.createResponse({
                 model: this.getModelForPurpose('reflection'),
                 input: [
                     buildMessage('system', this.systemPrompt),
                     buildMessage('user', reflectionPrompt),
                 ],
-            };
-            this.applyGenerationParams(reflectionRequest);
-
-            const reflection = await withRetry(
-                () => this.client.responses.create(reflectionRequest),
-                this.logger,
-                `reflection (${this.name})`,
-            );
+                ...generationParams(this.llmConfig),
+            });
 
             const reflectionContent =
                 extractTextFromResponse(reflection) ||

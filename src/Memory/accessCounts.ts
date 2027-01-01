@@ -34,9 +34,22 @@ export class AccessCountTracker {
         crew.set(key, { accessCount, lastAccessedAt });
     }
 
-    /** Iterate pending counts per crew */
-    entries(): IterableIterator<[string, Map<string, AccessCount>]> {
-        return this.dirty.entries();
+    /** Crews with pending counts */
+    crewIds(): string[] {
+        return [...this.dirty.keys()];
+    }
+
+    /** Hand over a crew's pending counts; later reads start a new batch */
+    take(crewId: string): Map<string, AccessCount> {
+        const counts = this.dirty.get(crewId) ?? new Map();
+        this.dirty.delete(crewId);
+        return counts;
+    }
+
+    /** Put back counts that could not be persisted, keeping newer ones */
+    restore(crewId: string, counts: Map<string, AccessCount>): void {
+        const newer = this.dirty.get(crewId) ?? [];
+        this.dirty.set(crewId, new Map([...counts, ...newer]));
     }
 
     /** Drop all pending counts for a crew */

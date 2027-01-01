@@ -5,7 +5,6 @@ This guide covers installation, configuration, and your first TinyCrew applicati
 ## Prerequisites
 
 - **Bun** (v1.2.x or newer) — TinyCrew is Bun-only and relies on Bun's runtime
-- **TypeScript**
 - **OpenAI API key** (uses OpenAI Responses API)
 
 ## Installation
@@ -54,7 +53,7 @@ TinyCrew ships with a flexible logger built on Bun's runtime. By default it prin
 All options can also be overridden programmatically:
 
 ```typescript
-import Logger from './utils/logger';
+import { Logger } from 'tiny-crew';
 
 const logger = new Logger('MyApp', {
     level: 'DEBUG',
@@ -68,8 +67,7 @@ const logger = new Logger('MyApp', {
 Here's a minimal example to get you started:
 
 ```typescript
-import { Crew } from './Crew';
-import { Agent } from './Agent';
+import { Agent, Crew } from 'tiny-crew';
 import OpenAI from 'openai';
 
 async function main() {
@@ -127,6 +125,17 @@ bun run examples/CreativeWriter.ts
 # Persistent memory example
 bun run examples/PersistentMemory.ts
 ```
+
+## Working on TinyCrew
+
+The project uses the type checker, linter, and formatter built into Bun, which need Bun v1.5 or newer. Their settings are in `bunfig.toml` and `tsconfig.json`.
+
+| Command | What it does |
+|---------|--------------|
+| `bun run typecheck` | Type check with `bun check` |
+| `bun run lint` | Check lint rules and formatting without changing files |
+| `bun run format` | Fix lint problems and format with `bun fmt` |
+| `bun test` | Run the tests |
 
 ## Project Structure
 

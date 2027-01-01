@@ -40,7 +40,7 @@ Each stored item contains:
 
 ```typescript
 import { Crew } from 'tiny-crew';
-import { MemoryStore, JSONFileBackend } from 'tiny-crew/Memory';
+import { JSONFileBackend } from 'tiny-crew/Memory';
 import OpenAI from 'openai';
 
 // Create a persistent memory store
@@ -48,7 +48,10 @@ const memoryBackend = new JSONFileBackend({ basePath: './data/memory' });
 
 // Create crew with memory options
 const crew = new Crew(
-    { goal: 'Research and analyze topics' },
+    {
+        id: 'topic-research',  // Finds the same memory again in a later run
+        goal: 'Research and analyze topics'
+    },
     new OpenAI(),
     [],  // chatHistory
     {
@@ -72,7 +75,7 @@ const memoryStore = new MemoryStore(backend, {
     defaultTtl: 0,            // Time-to-live in ms (0 = never expires)
     maxItems: 1000,           // Maximum items before eviction
     maxTotalTokens: 100000,   // Token budget for all items
-    summarizeThreshold: 2000, // Token count to trigger summarization
+    summarizeThreshold: 2000, // Use an item's summary, if it has one, above this token count
     autoEvict: true,          // Enable automatic eviction
     evictInterval: 60000      // Eviction check interval (ms)
 });
@@ -116,8 +119,8 @@ memoryStore.on(MemoryEvent.ITEMS_EVICTED, ({ crewId, count }) => {
     console.log(`Evicted ${count} items from ${crewId}`);
 });
 
-memoryStore.on(MemoryEvent.CONTEXT_BUILT, ({ crewId, itemCount, totalTokens }) => {
-    console.log(`Built context with ${itemCount} items (${totalTokens} tokens)`);
+memoryStore.on(MemoryEvent.MEMORY_SAVED, ({ crewId }) => {
+    console.log(`Saved memory of ${crewId}`);
 });
 ```
 
@@ -132,6 +135,7 @@ await memoryStore.set(crewId, 'research_results', {
     agent: 'ResearchAgent',
     task: 'Research AI trends',
     result: 'Key findings...',
+    summary: 'Short version', // Optional: used in prompts when the result is large
     toolsUsed: ['web_search'],
     metadata: { sources: ['arxiv', 'papers'] }
 });
@@ -159,7 +163,7 @@ await memoryStore.clear(crewId);
 
 ## Persistence with JSONFileBackend
 
-For workflows that span multiple sessions:
+For workflows that span multiple sessions. Memory is stored per crew `id`, and a crew without one gets a random `id`, so set it to find the same memory again:
 
 ```typescript
 import { JSONFileBackend, MemoryStore } from 'tiny-crew/Memory';
@@ -189,6 +193,8 @@ process.on('SIGINT', async () => {
 Use JSONFileBackend to persist research across sessions. An agent can pick up where it left off:
 
 ```typescript
+// Both sessions create their crew with the same `id` and a JSONFileBackend
+
 // Session 1: Research phase
 crew.addTask('Research competitor pricing strategies');
 await crew.executeAllTasks();
@@ -254,5 +260,4 @@ const memoryStore = new MemoryStore(backend, {
 
 ## See Also
 
-- [Memory Tools](./memory-tools.md) - Tools for agents to manage their own memory
 - [Conversation History](./conversation-history.md) - Managing conversation context

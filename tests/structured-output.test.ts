@@ -2,18 +2,20 @@
  * Tests for Structured Output with Zod Schemas
  *
  * Verifies that responseSchema option produces valid, type-safe JSON responses.
- * Uses mock client for unit tests and real API for integration tests.
+ * Uses mock client for unit tests and real API for integration tests. The
+ * latter cost money and only run with RUN_LIVE_TESTS=1.
  */
 
 import { beforeAll, describe, expect, it } from 'bun:test';
+
 import OpenAI from 'openai';
 import { z } from 'zod';
+
 import { Agent } from '../src/Agent';
 import { createMockJsonClient } from './utils/mock-openai';
 
-// Check if API key is available for integration tests
-const hasApiKey = !!process.env.OPENAI_API_KEY;
-const describeWithApi = hasApiKey ? describe : describe.skip;
+const describeWithApi =
+    process.env.RUN_LIVE_TESTS === '1' ? describe : describe.skip;
 
 // ============================================================================
 // SCHEMA DEFINITIONS

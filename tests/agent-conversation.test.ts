@@ -3,6 +3,7 @@
  */
 
 import { beforeEach, describe, expect, it, mock } from 'bun:test';
+
 import { Agent } from '@tinycrew/Agent';
 import { AgentEvent, type ConversationMessage } from '@tinycrew/utils/types';
 
@@ -162,7 +163,7 @@ describe('Agent Conversation History', () => {
 
             expect(smallAgent.getHistoryLength()).toBe(3);
             // First message should be removed
-            expect(smallAgent.getHistory()[0].content).toBe('Response 1');
+            expect(smallAgent.getHistory()[0]?.content).toBe('Response 1');
         });
 
         it('emits HISTORY_TRIMMED event', () => {
@@ -213,8 +214,8 @@ describe('Agent Conversation History', () => {
 
             expect(smallAgent.getHistoryLength()).toBe(3);
             // System message should be preserved
-            expect(smallAgent.getHistory()[0].role).toBe('system');
-            expect(smallAgent.getHistory()[0].content).toBe('System prompt');
+            expect(smallAgent.getHistory()[0]?.role).toBe('system');
+            expect(smallAgent.getHistory()[0]?.content).toBe('System prompt');
         });
     });
 
@@ -229,7 +230,7 @@ describe('Agent Conversation History', () => {
 
             agent.setHistory(newHistory);
             expect(agent.getHistoryLength()).toBe(2);
-            expect(agent.getHistory()[0].content).toBe('New message 1');
+            expect(agent.getHistory()[0]?.content).toBe('New message 1');
         });
 
         it('creates a copy of the provided history', () => {

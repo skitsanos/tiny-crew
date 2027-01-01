@@ -47,8 +47,9 @@ export function buildContextString(
         return '';
     }
 
-    const lines: string[] = ['## Previous Task Results\n'];
-    let tokenCount = estimateTokens(lines[0]);
+    const heading = '## Previous Task Results\n';
+    const lines: string[] = [heading];
+    let tokenCount = estimateTokens(heading);
 
     for (const item of items) {
         const content = selectContent(item, options.summarizeThreshold);
