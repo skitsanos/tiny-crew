@@ -20,7 +20,7 @@ export interface RateLimitedClient<T> {
 }
 
 /** Methods that are treated as API calls and routed through the limiter */
-const API_METHODS = ['create', 'retrieve', 'update', 'delete', 'list'];
+const API_METHODS = ['create', 'parse', 'retrieve', 'update', 'delete', 'list'];
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);

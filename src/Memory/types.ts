@@ -114,7 +114,7 @@ export interface MemoryStoreConfig {
     /** Maximum total tokens across all items (triggers eviction) */
     maxTotalTokens?: number;
 
-    /** Token count threshold for auto-summarization */
+    /** Results above this many tokens are represented by their `summary`, if they have one */
     summarizeThreshold?: number;
 
     /** Enable automatic eviction of expired items */

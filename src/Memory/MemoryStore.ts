@@ -4,7 +4,8 @@
  */
 
 import EventEmitter from 'node:events';
-import type Logger from '@tinycrew/utils/logger';
+
+import type Logger from '../utils/logger';
 import { AccessCountTracker } from './accessCounts';
 import { InMemoryBackend } from './backends/InMemoryBackend';
 import { buildContextString } from './context';
@@ -75,6 +76,8 @@ export class MemoryStore extends EventEmitter {
             agent: string;
             task: string;
             result: string;
+            /** Short version, used in context when the result is large */
+            summary?: string;
             toolsUsed?: string[];
             capabilitiesUsed?: string[];
             metadata?: Record<string, unknown>;
@@ -82,33 +85,24 @@ export class MemoryStore extends EventEmitter {
         options?: MemorySetOptions,
     ): Promise<MemoryItem> {
         const now = Date.now();
-
-        // Check for existing item if merge is requested
-        let existing: MemoryItem | null = null;
-        if (options?.merge) {
-            existing = await this.backend.get(crewId, key);
-        }
-
-        // Calculate expiration
         const ttl = options?.ttl ?? this.config.defaultTtl;
-        const expiresAt = ttl > 0 ? now + ttl : undefined;
+        const existing = options?.merge
+            ? await this.backend.get(crewId, key)
+            : null;
 
-        // Create or update item
         const item = createMemoryItem({
+            ...data,
             key,
-            taskId: data.taskId,
-            agent: data.agent,
-            task: data.task,
-            result: data.result,
-            toolsUsed: data.toolsUsed ?? [],
-            capabilitiesUsed: data.capabilitiesUsed ?? [],
-            tags: options?.tags ?? existing?.tags ?? [],
+            toolsUsed: data.toolsUsed ?? existing?.toolsUsed,
+            capabilitiesUsed:
+                data.capabilitiesUsed ?? existing?.capabilitiesUsed,
+            tags: options?.tags ?? existing?.tags,
             metadata: data.metadata ?? existing?.metadata,
-            createdAt: existing?.createdAt ?? now,
+            createdAt: existing?.createdAt,
             updatedAt: now,
-            expiresAt,
-            accessCount: existing?.accessCount ?? 0,
-            lastAccessedAt: existing?.lastAccessedAt ?? now,
+            expiresAt: ttl > 0 ? now + ttl : undefined,
+            accessCount: existing?.accessCount,
+            lastAccessedAt: existing?.lastAccessedAt,
         });
 
         // Store the item
@@ -175,28 +169,8 @@ export class MemoryStore extends EventEmitter {
      */
     async flushAccessCounts(): Promise<number> {
         let flushedCount = 0;
-
-        for (const [crewId, dirtyItems] of this.accessCounts.entries()) {
-            if (dirtyItems.size === 0) continue;
-
-            const memory = await this.backend.load(crewId);
-            let modified = false;
-
-            for (const [key, counts] of dirtyItems) {
-                const item = memory.get(key);
-                if (item) {
-                    item.accessCount = counts.accessCount;
-                    item.lastAccessedAt = counts.lastAccessedAt;
-                    modified = true;
-                    flushedCount++;
-                }
-            }
-
-            if (modified) {
-                await this.backend.save(crewId, memory);
-            }
-
-            dirtyItems.clear();
+        for (const crewId of this.accessCounts.crewIds()) {
+            flushedCount += await this.flushCrewAccessCounts(crewId);
         }
 
         if (flushedCount > 0) {
@@ -204,6 +178,31 @@ export class MemoryStore extends EventEmitter {
         }
 
         return flushedCount;
+    }
+
+    private async flushCrewAccessCounts(crewId: string): Promise<number> {
+        const memory = await this.backend.load(crewId);
+
+        // Taken only now, and applied without awaiting, so that a concurrent
+        // get() always sees either the pending count or the updated item.
+        const counts = this.accessCounts.take(crewId);
+        let updated = 0;
+        for (const [key, count] of counts) {
+            const item = memory.get(key);
+            if (item) {
+                Object.assign(item, count);
+                updated++;
+            }
+        }
+        if (updated === 0) return 0;
+
+        try {
+            await this.backend.save(crewId, memory);
+        } catch (error) {
+            this.accessCounts.restore(crewId, counts);
+            throw error;
+        }
+        return updated;
     }
 
     /**

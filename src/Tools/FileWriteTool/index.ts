@@ -1,16 +1,21 @@
-import { mkdir, writeFile } from 'node:fs/promises';
-import { dirname, extname, relative, resolve } from 'node:path';
-import Logger from '@tinycrew/utils/logger';
-import type {
-    Tool,
-    ToolResultMetadata,
-    ToolSchema,
-} from '@tinycrew/utils/types';
+import { lstat, mkdir, realpath, writeFile } from 'node:fs/promises';
+import { dirname, extname, relative, resolve, sep } from 'node:path';
+
+import Logger from '../../utils/logger';
+import type { Tool, ToolResultMetadata, ToolSchema } from '../../utils/types';
 
 interface FileWriteArgs {
     filename: string;
     content: string;
     overwrite?: boolean;
+}
+
+/** Whether there is something at this path, without following links */
+async function pathExists(path: string): Promise<boolean> {
+    return lstat(path).then(
+        () => true,
+        () => false,
+    );
 }
 
 /**
@@ -103,6 +108,26 @@ export class FileWriteTool implements Tool {
     }
 
     /**
+     * Whether a path is still inside the base path once symbolic links are
+     * followed. Parts of the path that do not exist yet cannot be links.
+     */
+    private async staysInsideBase(absolutePath: string): Promise<boolean> {
+        await mkdir(this.basePath, { recursive: true });
+        const realBase = await realpath(this.basePath);
+
+        let existing = absolutePath;
+        while (!(await pathExists(existing))) existing = dirname(existing);
+
+        try {
+            const target = await realpath(existing);
+            return target === realBase || target.startsWith(realBase + sep);
+        } catch {
+            // A link whose target is missing; writing would create the target
+            return false;
+        }
+    }
+
+    /**
      * Validates all input arguments
      */
     public validateInput(
@@ -154,6 +179,12 @@ export class FileWriteTool implements Tool {
         }
 
         const absolutePath = resolve(this.basePath, filename);
+        if (!(await this.staysInsideBase(absolutePath))) {
+            this.logger.warn(
+                `Attempt to write outside of base path via a link: ${absolutePath}`,
+            );
+            throw new Error(`Invalid file path or content: ${filename}`);
+        }
 
         // Create directory if it doesn't exist
         const directory = dirname(absolutePath);
@@ -176,6 +207,7 @@ export class FileWriteTool implements Tool {
                 );
                 throw new Error(
                     `File ${filename} already exists and overwrite is set to false`,
+                    { cause: error },
                 );
             }
             this.logger.error(`Error writing to file: ${error}`);

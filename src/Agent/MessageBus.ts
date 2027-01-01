@@ -7,13 +7,15 @@
 
 import { randomUUID } from 'node:crypto';
 import EventEmitter from 'node:events';
-import Logger from '@tinycrew/utils/logger';
+
+import Logger from '../utils/logger';
 import type {
     AgentMessage,
     AgentMessageType,
     MessageHandler,
     MessageHandlerContext,
-} from '@tinycrew/utils/types';
+} from '../utils/types';
+import { runHandlers } from './runHandlers';
 
 /**
  * Events emitted by the MessageBus
@@ -133,30 +135,11 @@ export class MessageBus extends EventEmitter {
         content: string,
         options: SendMessageOptions = {},
     ): AgentMessage {
-        const message: AgentMessage = {
-            id: randomUUID(),
-            from,
-            to,
+        const message = this.createMessage(from, to, content, {
+            ...options,
             type: options.type || 'notification',
-            content,
-            metadata: options.metadata,
-            timestamp: Date.now(),
-            replyTo: options.replyTo,
-            priority: options.priority || 'normal',
-        };
-
-        this.emit(MessageBusEvent.MESSAGE_SENT, {
-            message,
-            timestamp: Date.now(),
         });
-
-        // Handle multiple recipients
-        const recipients = Array.isArray(to) ? to : [to];
-
-        for (const recipient of recipients) {
-            this.deliverMessage(message, recipient);
-        }
-
+        this.dispatch(message);
         return message;
     }
 
@@ -170,63 +153,20 @@ export class MessageBus extends EventEmitter {
         options: SendMessageOptions = {},
         timeoutMs: number = 30000,
     ): Promise<AgentMessage> {
-        // Ensure the sender is registered to receive the reply
-        const wasRegistered = this.handlers.has(from);
-        if (!wasRegistered) {
-            // Register a temporary no-op handler
-            this.handlers.set(from, []);
-        }
-
-        // Create the message but don't send yet
-        const message: AgentMessage = {
-            id: randomUUID(),
-            from,
-            to,
+        const message = this.createMessage(from, to, content, {
+            ...options,
             type: options.type || 'request',
-            content,
-            metadata: options.metadata,
-            timestamp: Date.now(),
-            replyTo: options.replyTo,
-            priority: options.priority || 'normal',
-        };
+        });
 
         return new Promise((resolve, reject) => {
             const timeout = setTimeout(() => {
                 this.pendingReplies.delete(message.id);
-                // Clean up temporary registration
-                if (!wasRegistered) {
-                    this.handlers.delete(from);
-                }
                 reject(new Error(`Reply timeout for message ${message.id}`));
             }, timeoutMs);
 
-            // Wrap resolve to clean up
-            const wrappedResolve = (msg: AgentMessage) => {
-                clearTimeout(timeout);
-                if (!wasRegistered) {
-                    this.handlers.delete(from);
-                }
-                resolve(msg);
-            };
-
             // Set up the pending reply BEFORE sending the message
-            this.pendingReplies.set(message.id, {
-                resolve: wrappedResolve,
-                reject,
-                timeout,
-            });
-
-            // Now send the message
-            this.emit(MessageBusEvent.MESSAGE_SENT, {
-                message,
-                timestamp: Date.now(),
-            });
-
-            // Deliver to recipients
-            const recipients = Array.isArray(to) ? to : [to];
-            for (const recipient of recipients) {
-                this.deliverMessage(message, recipient);
-            }
+            this.pendingReplies.set(message.id, { resolve, reject, timeout });
+            this.dispatch(message);
         });
     }
 
@@ -247,6 +187,54 @@ export class MessageBus extends EventEmitter {
         });
     }
 
+    private createMessage(
+        from: string,
+        to: string | string[],
+        content: string,
+        options: SendMessageOptions & { type: AgentMessageType },
+    ): AgentMessage {
+        return {
+            id: randomUUID(),
+            from,
+            to,
+            type: options.type,
+            content,
+            metadata: options.metadata,
+            timestamp: Date.now(),
+            replyTo: options.replyTo,
+            priority: options.priority || 'normal',
+        };
+    }
+
+    private dispatch(message: AgentMessage): void {
+        this.emit(MessageBusEvent.MESSAGE_SENT, {
+            message,
+            timestamp: Date.now(),
+        });
+
+        const recipients = Array.isArray(message.to)
+            ? message.to
+            : [message.to];
+        for (const recipient of recipients) {
+            this.deliverMessage(message, recipient);
+        }
+    }
+
+    /**
+     * Resolve the sendAndWait() call this message answers, if there is one
+     */
+    private settlePendingReply(message: AgentMessage): boolean {
+        if (message.type !== 'response' || !message.replyTo) return false;
+
+        const pending = this.pendingReplies.get(message.replyTo);
+        if (!pending) return false;
+
+        this.pendingReplies.delete(message.replyTo);
+        clearTimeout(pending.timeout);
+        pending.resolve(message);
+        return true;
+    }
+
     /**
      * Internal: Deliver a message to a specific recipient
      */
@@ -254,10 +242,11 @@ export class MessageBus extends EventEmitter {
         message: AgentMessage,
         recipient: string,
     ): Promise<void> {
-        const handlers = this.handlers.get(recipient);
+        // A sender waiting for a reply gets it whether or not it is registered
+        const settled = this.settlePendingReply(message);
+        const handlers =
+            this.handlers.get(recipient) ?? (settled ? [] : undefined);
 
-        // Only queue if agent is not registered (handlers is undefined)
-        // Empty array means registered but no custom handlers (valid for sendAndWait)
         if (!handlers) {
             // Queue the message for later delivery
             if (!this.messageQueue.has(recipient)) {
@@ -273,16 +262,6 @@ export class MessageBus extends EventEmitter {
             message,
             timestamp: Date.now(),
         });
-
-        // Check if this message is a reply to a pending request
-        if (message.type === 'response' && message.replyTo) {
-            const pending = this.pendingReplies.get(message.replyTo);
-            if (pending) {
-                clearTimeout(pending.timeout);
-                pending.resolve(message);
-                this.pendingReplies.delete(message.replyTo);
-            }
-        }
 
         // Create reply function for this message
         const reply = (content: string, metadata?: Record<string, any>) => {
@@ -300,9 +279,7 @@ export class MessageBus extends EventEmitter {
 
         // Call all handlers for this agent
         try {
-            for (const handler of handlers) {
-                await handler(context);
-            }
+            await runHandlers(handlers, context);
             this.emit(MessageBusEvent.MESSAGE_DELIVERED, {
                 recipient,
                 messageId: message.id,
@@ -372,6 +349,7 @@ export class MessageBus extends EventEmitter {
         this.messageQueue.clear();
         for (const pending of this.pendingReplies.values()) {
             clearTimeout(pending.timeout);
+            pending.reject(new Error('Message bus was reset'));
         }
         this.pendingReplies.clear();
     }

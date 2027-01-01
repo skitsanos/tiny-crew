@@ -39,7 +39,7 @@ interface MockResponseConfig {
     /** Text responses to return in sequence */
     responses?: string[];
 
-    /** Tool calls to simulate */
+    /** Tool calls to make before the text response of each task */
     toolCalls?: Array<{
         name: string;
         arguments: Record<string, any>;
@@ -161,7 +161,7 @@ const { client } = createMockToolClient(
     'Search completed successfully'
 );
 
-// Agent will receive tool call in response
+// The agent calls the tool, then gets the final response
 ```
 
 ### Conversational Patterns
@@ -329,11 +329,11 @@ describe('Agent Messaging', () => {
 
 ## Integration Tests
 
-For tests that require actual API calls:
+Tests that make actual API calls cost money, and Bun loads a key from `.env` on its own. Make them run only on request:
 
 ```typescript
-const hasApiKey = !!process.env.OPENAI_API_KEY;
-const describeWithApi = hasApiKey ? describe : describe.skip;
+const describeWithApi =
+    process.env.RUN_LIVE_TESTS === '1' ? describe : describe.skip;
 
 describeWithApi('API Integration', () => {
     let client: OpenAI;
@@ -370,6 +370,9 @@ bun test --test-name-pattern "structured output"
 
 # Generate a coverage profile
 bun test --coverage
+
+# Include the tests that call the real API
+RUN_LIVE_TESTS=1 bun test
 ```
 
 ## See Also

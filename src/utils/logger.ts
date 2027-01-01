@@ -4,7 +4,9 @@
  */
 
 import { hostname } from 'node:os';
+
 import dayjs from 'dayjs';
+
 import { colorizeText } from './logColors';
 
 export enum LogLevel {
@@ -50,6 +52,57 @@ interface LogContent {
     [key: string]: any;
 }
 
+/** Longest rendering of a single argument in text output */
+const MAX_DETAIL_LENGTH = 1000;
+
+/**
+ * Copy a value into something JSON.stringify can always handle: errors become
+ * plain objects, circular references and bigints become strings.
+ */
+function toLoggable(value: unknown, ancestors: object[] = []): unknown {
+    if (typeof value === 'bigint') return value.toString();
+    if (typeof value !== 'object' || value === null) return value;
+    if (ancestors.includes(value)) return '[Circular]';
+
+    const path = [...ancestors, value];
+    if (value instanceof Error) {
+        return {
+            name: value.name,
+            message: value.message,
+            stack: value.stack,
+            ...(value.cause !== undefined
+                ? { cause: toLoggable(value.cause, path) }
+                : {}),
+        };
+    }
+    if (Array.isArray(value)) {
+        return value.map((entry) => toLoggable(entry, path));
+    }
+    if (value instanceof Date) return value;
+    return Object.fromEntries(
+        Object.entries(value).map(([key, entry]) => [
+            key,
+            toLoggable(entry, path),
+        ]),
+    );
+}
+
+/** Render extra log arguments for text output */
+function formatDetails(args: unknown[]): string {
+    return args
+        .map((arg) => {
+            if (arg instanceof Error) return arg.stack ?? String(arg);
+            const text =
+                typeof arg === 'object' && arg !== null
+                    ? JSON.stringify(toLoggable(arg))
+                    : String(arg);
+            return text.length > MAX_DETAIL_LENGTH
+                ? `${text.slice(0, MAX_DETAIL_LENGTH)}…`
+                : text;
+        })
+        .join(' ');
+}
+
 export class Logger {
     private readonly context: string;
     private readonly level: LogLevel;
@@ -86,7 +139,8 @@ export class Logger {
         this.context = context;
         this.level =
             typeof level === 'string'
-                ? (LogLevel[level as keyof typeof LogLevel] ?? LogLevel.INFO)
+                ? (LogLevel[level.toUpperCase() as keyof typeof LogLevel] ??
+                  LogLevel.INFO)
                 : level;
         this.outputFormat = outputFormat;
         this.format = format;
@@ -194,20 +248,23 @@ export class Logger {
 
         this.mergeArgs(logContent, args);
 
-        const structuredLog = this.prepareStructuredLog(logContent);
-
         if (this.outputFormat === 'text') {
+            const details = formatDetails(args);
             const formattedLog = this.formatMessage(logContent);
-            await this.writeToOutput(`${formattedLog}\n`);
+            await this.writeToOutput(
+                `${details ? `${formattedLog} ${details}` : formattedLog}\n`,
+            );
 
             if (this.dualOutput) {
                 await this.writeToOutput(
-                    `${JSON.stringify(structuredLog)}\n`,
+                    `${JSON.stringify(toLoggable(logContent))}\n`,
                     this.jsonStream,
                 );
             }
         } else if (this.outputFormat === 'json') {
-            await this.writeToOutput(`${JSON.stringify(structuredLog)}\n`);
+            await this.writeToOutput(
+                `${JSON.stringify(toLoggable(logContent))}\n`,
+            );
         }
     }
 
@@ -230,7 +287,13 @@ export class Logger {
     /** Fold extra log arguments into the structured log content */
     private mergeArgs(logContent: LogContent, args: any[]): void {
         args.forEach((arg, index) => {
-            if (typeof arg === 'object' && arg !== null) {
+            if (arg instanceof Error) {
+                logContent.error = arg;
+            } else if (
+                typeof arg === 'object' &&
+                arg !== null &&
+                !Array.isArray(arg)
+            ) {
                 this.mergeObjectArg(logContent, arg);
             } else {
                 logContent[`arg${index}`] = arg;
@@ -255,35 +318,6 @@ export class Logger {
                 logContent[key] = value;
             }
         }
-    }
-
-    private prepareStructuredLog(logContent: LogContent): Record<string, any> {
-        const cloneValue = (value: any): any => {
-            if (value instanceof Error) {
-                return {
-                    name: value.name,
-                    message: value.message,
-                    stack: value.stack,
-                };
-            }
-
-            if (Array.isArray(value)) {
-                return value.map(cloneValue);
-            }
-
-            if (value && typeof value === 'object') {
-                return Object.fromEntries(
-                    Object.entries(value).map(([key, val]) => [
-                        key,
-                        cloneValue(val),
-                    ]),
-                );
-            }
-
-            return value;
-        };
-
-        return cloneValue(logContent);
     }
 
     // Public logging methods

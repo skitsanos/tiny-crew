@@ -3,8 +3,8 @@
  * Default backend that stores all data in memory (no persistence)
  */
 
+import { isExpired, queryItems } from '../query';
 import type { MemoryBackend, MemoryItem, MemoryQuery } from '../types';
-import { scoreItemByKeywords } from '../types';
 
 export class InMemoryBackend implements MemoryBackend {
     readonly name = 'InMemory';
@@ -32,7 +32,7 @@ export class InMemoryBackend implements MemoryBackend {
         if (!item) return null;
 
         // Check expiration
-        if (item.expiresAt && item.expiresAt < Date.now()) {
+        if (isExpired(item)) {
             crewMemory.delete(key);
             return null;
         }
@@ -52,43 +52,7 @@ export class InMemoryBackend implements MemoryBackend {
     }
 
     async query(crewId: string, filter: MemoryQuery): Promise<MemoryItem[]> {
-        const crewMemory = this.storage.get(crewId);
-        if (!crewMemory) return [];
-
-        const now = Date.now();
-        let results: MemoryItem[] = [];
-
-        for (const item of crewMemory.values()) {
-            // Skip expired items unless explicitly requested
-            if (
-                !filter.includeExpired &&
-                item.expiresAt &&
-                item.expiresAt < now
-            ) {
-                continue;
-            }
-
-            // Apply filters
-            if (!this.matchesFilter(item, filter)) {
-                continue;
-            }
-
-            results.push(item);
-        }
-
-        // Sort results (pass relevanceKeywords for keyword-aware sorting)
-        results = this.sortResults(
-            results,
-            filter.sortBy ?? 'recency',
-            filter.relevanceKeywords,
-        );
-
-        // Limit results
-        if (filter.maxItems && results.length > filter.maxItems) {
-            results = results.slice(0, filter.maxItems);
-        }
-
-        return results;
+        return queryItems(this.storage.get(crewId)?.values() ?? [], filter);
     }
 
     async clear(crewId: string): Promise<void> {
@@ -113,96 +77,6 @@ export class InMemoryBackend implements MemoryBackend {
             this.storage.set(crewId, crewMemory);
         }
         return crewMemory;
-    }
-
-    /**
-     * Check if an item matches the query filter
-     */
-    private matchesFilter(item: MemoryItem, filter: MemoryQuery): boolean {
-        // Filter by agent
-        if (filter.agent && item.agent !== filter.agent) {
-            return false;
-        }
-
-        // Filter by time range
-        if (filter.after && item.createdAt < filter.after) {
-            return false;
-        }
-        if (filter.before && item.createdAt > filter.before) {
-            return false;
-        }
-
-        // Filter by tags (any match)
-        if (filter.tags && filter.tags.length > 0) {
-            const hasMatchingTag = filter.tags.some((tag) =>
-                item.tags.includes(tag),
-            );
-            if (!hasMatchingTag) {
-                return false;
-            }
-        }
-
-        // Filter by keywords (any match in task or result)
-        if (filter.keywords && filter.keywords.length > 0) {
-            const searchText = `${item.task} ${item.result}`.toLowerCase();
-            const hasMatchingKeyword = filter.keywords.some((keyword) =>
-                searchText.includes(keyword.toLowerCase()),
-            );
-            if (!hasMatchingKeyword) {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    /**
-     * Sort results by the specified criteria
-     * @param items - Items to sort
-     * @param sortBy - Sort criteria
-     * @param relevanceKeywords - Keywords to score against when sorting by relevance
-     */
-    private sortResults(
-        items: MemoryItem[],
-        sortBy: 'relevance' | 'recency' | 'accessCount',
-        relevanceKeywords?: string[],
-    ): MemoryItem[] {
-        switch (sortBy) {
-            case 'recency':
-                return items.sort((a, b) => b.createdAt - a.createdAt);
-
-            case 'accessCount':
-                return items.sort((a, b) => b.accessCount - a.accessCount);
-
-            case 'relevance':
-                // Score by keyword matches + recency + access count
-                return items.sort((a, b) => {
-                    // Keyword score (if keywords provided)
-                    const keywordScoreA = relevanceKeywords
-                        ? scoreItemByKeywords(a, relevanceKeywords)
-                        : 0;
-                    const keywordScoreB = relevanceKeywords
-                        ? scoreItemByKeywords(b, relevanceKeywords)
-                        : 0;
-
-                    // If keyword scores differ significantly, use that
-                    if (Math.abs(keywordScoreA - keywordScoreB) >= 2) {
-                        return keywordScoreB - keywordScoreA;
-                    }
-
-                    // Otherwise fall back to recency + access count
-                    const baseScoreA = a.accessCount + a.createdAt / 1000000000;
-                    const baseScoreB = b.accessCount + b.createdAt / 1000000000;
-
-                    // Combine: keyword score weighted heavily + base score as tie-breaker
-                    const totalA = keywordScoreA * 1000 + baseScoreA;
-                    const totalB = keywordScoreB * 1000 + baseScoreB;
-                    return totalB - totalA;
-                });
-
-            default:
-                return items;
-        }
     }
 
     /**

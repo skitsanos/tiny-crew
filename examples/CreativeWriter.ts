@@ -1,10 +1,11 @@
 import path from 'node:path';
 import * as process from 'node:process';
+
 import Agent from '@tinycrew/Agent';
 import Crew from '@tinycrew/Crew';
 import FileWriteTool from '@tinycrew/Tools/FileWriteTool';
 import Logger from '@tinycrew/utils/logger';
-import { AgentEvent, CrewEvent } from '@tinycrew/utils/types';
+import { AgentEvent, CrewEvent, TaskStatus } from '@tinycrew/utils/types';
 import dedent from 'dedent';
 import OpenAI from 'openai';
 
@@ -234,7 +235,15 @@ async function runCreativeWritingExample() {
 
         // Execute all the preparatory tasks
         logger.info('Developing story components...');
-        await crew.executeAllTasks();
+        const outcomes = await crew.executeAllTasks();
+        for (const outcome of outcomes) {
+            if (outcome.status === TaskStatus.FAILED) {
+                logger.warn(
+                    `Continuing without: ${outcome.task}`,
+                    outcome.error,
+                );
+            }
+        }
 
         // Final integration task
         logger.info('Integrating story components into final narrative...');

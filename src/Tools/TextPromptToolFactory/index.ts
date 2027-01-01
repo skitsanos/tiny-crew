@@ -1,6 +1,8 @@
-import TextPromptTool from '@tinycrew/Tools/TextPromptTool';
-import Logger from '@tinycrew/utils/logger';
 import type OpenAI from 'openai';
+
+import type { ModelRouter } from '../../ModelRouter';
+import Logger from '../../utils/logger';
+import { type TextPromptConfig, TextPromptTool } from '../TextPromptTool';
 
 /**
  * Factory class for creating common text processing tools
@@ -8,15 +10,33 @@ import type OpenAI from 'openai';
 export class TextPromptToolFactory {
     private readonly client: OpenAI;
     private readonly logger: Logger;
-    private readonly defaultModel: string;
+    private readonly defaultModel?: string;
+    private readonly modelRouter?: ModelRouter;
 
     constructor(
         client: OpenAI,
-        options: { logger?: Logger; defaultModel?: string } = {},
+        options: {
+            logger?: Logger;
+            /** Model for tools without their own; ignored with a modelRouter */
+            defaultModel?: string;
+            /** Picks each tool's model by purpose */
+            modelRouter?: ModelRouter;
+        } = {},
     ) {
         this.client = client;
         this.logger = options.logger || new Logger('TextPromptToolFactory');
-        this.defaultModel = options.defaultModel || 'gpt-4o';
+        this.modelRouter = options.modelRouter;
+        this.defaultModel = options.modelRouter
+            ? undefined
+            : options.defaultModel;
+    }
+
+    private createTool(config: TextPromptConfig): TextPromptTool {
+        return new TextPromptTool(
+            { modelRouter: this.modelRouter, ...config },
+            this.client,
+            this.logger.child(config.name),
+        );
     }
 
     /**
@@ -38,28 +58,24 @@ export class TextPromptToolFactory {
             wordCount = 150,
             bullets = false,
             model = this.defaultModel,
-            temperature = 0.3,
+            temperature,
         } = options;
 
         const outputFormat = bullets ? 'bullet points' : 'paragraphs';
 
-        return new TextPromptTool(
-            {
-                name,
-                description,
-                model,
-                temperature,
-                promptTemplate: `Summarize the following text in approximately ${wordCount} words using ${outputFormat}. 
+        return this.createTool({
+            name,
+            description,
+            model,
+            temperature,
+            promptTemplate: `Summarize the following text in approximately ${wordCount} words using ${outputFormat}. 
                 
 Text to summarize:
 {text}
 
 {options.instructions}`,
-                systemPrompt: `You are an expert at creating clear, accurate summaries that capture the key points of text while maintaining the original meaning and tone.`,
-            },
-            this.client,
-            this.logger.child(name),
-        );
+            systemPrompt: `You are an expert at creating clear, accurate summaries that capture the key points of text while maintaining the original meaning and tone.`,
+        });
     }
 
     /**
@@ -81,20 +97,20 @@ Text to summarize:
             defaultTargetLanguage = 'English',
             preserveFormatting = true,
             model = this.defaultModel,
-            temperature = 0.3,
+            temperature,
         } = options;
 
         const formattingInstruction = preserveFormatting
             ? 'Preserve the original formatting including paragraphs, bullet points, and emphasis.'
             : 'Focus on translation quality over preserving original formatting.';
 
-        return new TextPromptTool(
-            {
-                name,
-                description,
-                model,
-                temperature,
-                promptTemplate: `# TRANSLATION TASK
+        return this.createTool({
+            name,
+            description,
+            model,
+            purpose: 'translation',
+            temperature,
+            promptTemplate: `# TRANSLATION TASK
                 
 IMPORTANT: You MUST translate the text below into {targetLanguage|${defaultTargetLanguage}}. Return ONLY the translated text with no other content.
 
@@ -106,16 +122,13 @@ ${formattingInstruction}
 ## TRANSLATE TO: {targetLanguage|${defaultTargetLanguage}}
 
 {options.additionalInstructions}`,
-                systemPrompt: `You are a professional translator specialized in accurate translations between languages. 
+            systemPrompt: `You are a professional translator specialized in accurate translations between languages. 
 Your task is to translate content from the source language to the target language.
 - You MUST return ONLY the translated text.
 - You MUST NOT include any explanations or notes.
 - You MUST NOT retain any text in the original language.
 - You MUST translate ALL of the provided content.`,
-            },
-            this.client,
-            this.logger.child(name),
-        );
+        });
     }
 
     /**
@@ -135,7 +148,7 @@ Your task is to translate content from the source language to the target languag
             description = 'Analyze the sentiment of text',
             format = 'detailed',
             model = this.defaultModel,
-            temperature = 0.1, // Lower temperature for more consistent analysis
+            temperature,
         } = options;
 
         let promptTemplate: string;
@@ -172,18 +185,14 @@ Text to analyze:
                 break;
         }
 
-        return new TextPromptTool(
-            {
-                name,
-                description,
-                model,
-                temperature,
-                promptTemplate,
-                systemPrompt,
-            },
-            this.client,
-            this.logger.child(name),
-        );
+        return this.createTool({
+            name,
+            description,
+            model,
+            temperature,
+            promptTemplate,
+            systemPrompt,
+        });
     }
 
     /**
@@ -207,7 +216,7 @@ Text to analyze:
             customInstructions = '',
             outputFormat = 'json',
             model = this.defaultModel,
-            temperature = 0.2,
+            temperature,
         } = options;
 
         let extractionInstructions = '';
@@ -244,45 +253,29 @@ Text to analyze:
                 break;
         }
 
-        return new TextPromptTool(
-            {
-                name,
-                description,
-                model,
-                temperature,
-                promptTemplate: `${extractionInstructions} from the following text. ${formatInstructions}
+        return this.createTool({
+            name,
+            description,
+            model,
+            temperature,
+            promptTemplate: `${extractionInstructions} from the following text. ${formatInstructions}
                 
 Text to process:
 {text}
 
 {options.specificInstructions}`,
-                systemPrompt: `You are an expert at analyzing text and precisely extracting relevant information according to instructions.`,
-            },
-            this.client,
-            this.logger.child(name),
-        );
+            systemPrompt: `You are an expert at analyzing text and precisely extracting relevant information according to instructions.`,
+        });
     }
 
     /**
      * Create a custom text prompt tool with a defined template
      */
-    createCustomTool(config: {
-        name: string;
-        description: string;
-        promptTemplate: string;
-        systemPrompt?: string;
-        model?: string;
-        temperature?: number;
-        maxTokens?: number;
-    }): TextPromptTool {
-        return new TextPromptTool(
-            {
-                ...config,
-                model: config.model || this.defaultModel,
-            },
-            this.client,
-            this.logger.child(config.name),
-        );
+    createCustomTool(config: TextPromptConfig): TextPromptTool {
+        return this.createTool({
+            ...config,
+            model: config.model || this.defaultModel,
+        });
     }
 }
 

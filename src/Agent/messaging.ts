@@ -6,10 +6,11 @@
  * callback so message events still surface on the Agent's EventEmitter.
  */
 
-import type Logger from '@tinycrew/utils/logger';
-import type { AgentMessage, MessageHandler } from '@tinycrew/utils/types';
-import { AgentEvent } from '@tinycrew/utils/types';
+import type Logger from '../utils/logger';
+import type { AgentMessage, MessageHandler } from '../utils/types';
+import { AgentEvent } from '../utils/types';
 import type { MessageBus, SendMessageOptions } from './MessageBus';
+import { runHandlers } from './runHandlers';
 
 type EmitFn = (event: AgentEvent, payload: Record<string, unknown>) => void;
 
@@ -39,9 +40,7 @@ export class AgentMessaging {
                 timestamp: Date.now(),
             });
 
-            for (const handler of this.handlers) {
-                await handler(ctx);
-            }
+            await runHandlers(this.handlers, ctx);
         });
 
         this.logger.info('Connected to message bus');

@@ -3,6 +3,7 @@
  */
 
 import { describe, expect, it } from 'bun:test';
+
 import {
     estimateTokens,
     RateLimiter,
@@ -203,6 +204,43 @@ describe('RateLimiter', () => {
     });
 });
 
+describe('RateLimiter regressions', () => {
+    it('runs a request larger than the whole token budget instead of hanging', async () => {
+        const limiter = new RateLimiter({ tokensPerMinute: 100 });
+
+        const outcome = await Promise.race([
+            limiter.execute(async () => 'done', 500),
+            Bun.sleep(200).then(() => 'hung'),
+        ]);
+
+        expect(outcome).toBe('done');
+    });
+
+    it('does not wait for one queued request to finish before starting the next', async () => {
+        const limiter = new RateLimiter({ tokensPerMinute: 60_000 }); // 1/ms
+        await limiter.execute(async () => 'drain the bucket', 60_000);
+        let active = 0;
+        let peak = 0;
+        const slow = async () => {
+            peak = Math.max(peak, ++active);
+            await Bun.sleep(100);
+            active--;
+        };
+
+        await Promise.all([1, 2, 3].map(() => limiter.execute(slow, 5)));
+
+        expect(peak).toBe(3);
+    });
+
+    it.each([
+        { requestsPerMinute: 0 },
+        { tokensPerMinute: -1 },
+        { requestsPerMinute: Number.NaN },
+    ])('rejects the unusable limit %p', (config) => {
+        expect(() => new RateLimiter(config)).toThrow('greater than 0');
+    });
+});
+
 describe('estimateTokens', () => {
     it('estimates tokens for string input', () => {
         const text = 'Hello world'; // 11 chars
@@ -271,6 +309,16 @@ describe('withRateLimit', () => {
 
         expect(calls).toEqual([1, 2, 3]);
         expect(wrapped.rateLimiter.getStats().totalRequests).toBe(3);
+    });
+
+    it('rate limits responses.parse, which also calls the API', async () => {
+        const wrapped = withRateLimit({
+            responses: { parse: async (_body: object) => 'parsed' },
+        });
+
+        await wrapped.responses.parse({ input: 'x' });
+
+        expect(wrapped.rateLimiter.getStats().totalRequests).toBe(1);
     });
 
     it('preserves non-API methods', () => {

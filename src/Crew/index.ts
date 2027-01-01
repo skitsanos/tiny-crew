@@ -1,29 +1,39 @@
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import type Agent from '@tinycrew/Agent';
+
+import dedent from 'dedent';
+import type OpenAI from 'openai';
+
+import type Agent from '../Agent';
 import {
     type MemoryBackend,
     MemoryStore,
     type MemoryStoreConfig,
-} from '@tinycrew/Memory';
-import { ModelRouter } from '@tinycrew/ModelRouter';
-import Logger from '@tinycrew/utils/logger';
-import { extractTextFromResponse } from '@tinycrew/utils/responseHelpers';
-import { withRetry } from '@tinycrew/utils/retry';
+} from '../Memory';
+import { ModelRouter } from '../ModelRouter';
+import { toError } from '../utils/errors';
+import Logger from '../utils/logger';
+import {
+    type GenerationParams,
+    generationParams,
+    requestText,
+} from '../utils/responseHelpers';
+import { fillTemplate } from '../utils/template';
 import {
     AgentEvent,
     type ConversationMessage,
     type CrewConfig,
     CrewEvent,
-    type ReasoningEffort,
+    type TaskError,
+    type TaskOutcome,
+    type TaskResult,
     TaskStatus,
-} from '@tinycrew/utils/types';
-import dedent from 'dedent';
-import type OpenAI from 'openai';
+} from '../utils/types';
 import {
     type AgentPerformanceRecord,
     buildAgentDescriptions,
     extractTaskKeywords,
+    findAgentByAnswer,
     pickHeuristicWinner,
     scoreAgentForTask,
 } from './agentSelection';
@@ -41,7 +51,10 @@ export interface CrewOptions {
     memoryBackend?: MemoryBackend;
     /** Memory store configuration */
     memoryConfig?: MemoryStoreConfig;
-    /** Model router for purpose-based model selection (default: ModelRouter.fromEnv()) */
+    /**
+     * Model router for purpose-based model selection. By default one is built
+     * from the environment, with the crew's `model` as its default model.
+     */
     modelRouter?: ModelRouter;
 }
 
@@ -58,12 +71,14 @@ export class Crew extends EventEmitter {
     private readonly chatHistory: ConversationMessage[];
     private readonly taskAssignmentPrompt: string;
     private readonly summarizationPrompt: string;
-    private pendingTasks: string[];
+    private readonly pendingTasks: string[];
     private readonly agentPerformance: Map<string, AgentPerformanceRecord>;
     private readonly modelRouter: ModelRouter;
-    private readonly temperature?: number;
-    private readonly maxTokens?: number;
-    private readonly reasoningEffort?: ReasoningEffort;
+    private readonly generationParams: GenerationParams;
+    /** Undo functions for the listeners added to each agent */
+    private readonly stopTracking = new Map<string, () => void>();
+    /** Memory writes that have not finished yet */
+    private readonly pendingWrites = new Set<Promise<void>>();
 
     /**
      * Create a new Crew instance
@@ -75,16 +90,14 @@ export class Crew extends EventEmitter {
         options?: CrewOptions,
     ) {
         super();
-        this.id = randomUUID();
+        this.id = config.id ?? randomUUID();
         this.goal = config.goal;
         this.agents = new Map();
         this.client = client;
         this.chatHistory = [...chatHistory];
         this.pendingTasks = [];
         this.agentPerformance = new Map();
-        this.temperature = config.temperature;
-        this.maxTokens = config.maxTokens;
-        this.reasoningEffort = config.reasoningEffort;
+        this.generationParams = generationParams(config);
 
         this.taskAssignmentPrompt =
             config.taskAssignmentPrompt ||
@@ -102,27 +115,8 @@ export class Crew extends EventEmitter {
             this.logger,
         );
 
-        // Initialize model router (defaults to env-based configuration)
-        this.modelRouter = options?.modelRouter ?? ModelRouter.fromEnv();
-    }
-
-    /**
-     * Optional generation params to spread into responses.create. Each is only
-     * included when configured, so models (incl. reasoning models that reject a
-     * custom temperature) fall back to their own defaults otherwise.
-     */
-    private generationParams(): Record<string, unknown> {
-        const params: Record<string, unknown> = {};
-        if (this.temperature !== undefined) {
-            params.temperature = this.temperature;
-        }
-        if (this.maxTokens !== undefined) {
-            params.max_output_tokens = this.maxTokens;
-        }
-        if (this.reasoningEffort) {
-            params.reasoning = { effort: this.reasoningEffort };
-        }
-        return params;
+        this.modelRouter =
+            options?.modelRouter ?? ModelRouter.fromEnv(config.model);
     }
 
     /**
@@ -181,10 +175,11 @@ export class Crew extends EventEmitter {
     }
 
     /**
-     * Add an agent to the crew
+     * Add an agent to the crew. Replaces an agent with the same name.
      */
     addAgent(agent: Agent): void {
         const agentName = agent.getName();
+        this.removeAgent(agentName);
         this.agents.set(agentName, agent);
 
         // Share the model router with the agent
@@ -199,59 +194,66 @@ export class Crew extends EventEmitter {
             });
         }
 
-        // Listen for agent events to update shared memory and track performance
-        agent.on(AgentEvent.TASK_COMPLETED, (result) => {
-            this.storeTaskResult(result.agent, result.task, result.result, {
-                status: TaskStatus.COMPLETED,
-                timestamp: result.timestamp,
-                taskId: result.metadata?.taskId,
-                toolsUsed: result.metadata?.toolsUsed,
-            });
+        // Update shared memory and performance from the agent's events
+        const onCompleted = (result: TaskResult) =>
+            this.handleTaskCompleted(result);
+        const onFailed = (error: TaskError) => this.handleTaskFailed(error);
+        agent.on(AgentEvent.TASK_COMPLETED, onCompleted);
+        agent.on(AgentEvent.TASK_FAILED, onFailed);
+        this.stopTracking.set(agentName, () => {
+            agent.off(AgentEvent.TASK_COMPLETED, onCompleted);
+            agent.off(AgentEvent.TASK_FAILED, onFailed);
+        });
+    }
 
-            // Track success and task keywords for heuristic matching
-            const perf = this.agentPerformance.get(result.agent);
-            if (perf) {
-                perf.successCount++;
-                const keywords = extractTaskKeywords(result.task);
-                perf.lastTaskTypes = [...keywords, ...perf.lastTaskTypes].slice(
-                    0,
-                    10,
-                );
-            }
+    private handleTaskCompleted(result: TaskResult): void {
+        this.storeTaskResult(result.agent, result.task, result.result, {
+            status: TaskStatus.COMPLETED,
+            timestamp: result.timestamp,
+            taskId: result.metadata?.taskId,
+            toolsUsed: result.metadata?.toolsUsed,
         });
 
-        agent.on(AgentEvent.TASK_FAILED, (error) => {
-            const errorMessage =
-                error.error instanceof Error
-                    ? error.error.message
-                    : String(error.error);
-            this.logger.warn(
-                `Task failed for agent ${error.agent}: ${error.task}`,
-                { error: errorMessage },
+        // Track success and task keywords for heuristic matching
+        const perf = this.agentPerformance.get(result.agent);
+        if (perf) {
+            perf.successCount++;
+            const keywords = extractTaskKeywords(result.task);
+            perf.lastTaskTypes = [...keywords, ...perf.lastTaskTypes].slice(
+                0,
+                10,
             );
-            this.storeTaskResult(
-                error.agent,
-                error.task,
-                `Task failed: ${errorMessage}`,
-                {
-                    status: TaskStatus.FAILED,
-                    timestamp: error.timestamp,
-                    taskId: error.metadata?.taskId,
-                },
-            );
+        }
+    }
 
-            // Track failure
-            const perf = this.agentPerformance.get(error.agent);
-            if (perf) {
-                perf.failureCount++;
-            }
+    private handleTaskFailed({
+        agent,
+        task,
+        error,
+        timestamp,
+        metadata,
+    }: TaskError): void {
+        this.logger.warn(`Task failed for agent ${agent}: ${task}`, {
+            error: error.message,
         });
+        this.storeTaskResult(agent, task, `Task failed: ${error.message}`, {
+            status: TaskStatus.FAILED,
+            timestamp,
+            taskId: metadata?.taskId,
+        });
+
+        const perf = this.agentPerformance.get(agent);
+        if (perf) {
+            perf.failureCount++;
+        }
     }
 
     /**
      * Remove an agent from the crew
      */
     removeAgent(agentName: string): boolean {
+        this.stopTracking.get(agentName)?.();
+        this.stopTracking.delete(agentName);
         return this.agents.delete(agentName);
     }
 
@@ -284,7 +286,8 @@ export class Crew extends EventEmitter {
     }
 
     /**
-     * Store a task result in the memory store
+     * Store a task result in the memory store. Runs in the background; use
+     * pendingMemoryWrites() before reading memory back.
      */
     private storeTaskResult(
         agent: string,
@@ -296,8 +299,7 @@ export class Crew extends EventEmitter {
         const taskSlug = task.slice(0, 30).replace(/\W+/g, '_');
         const itemKey = `task_${taskId}_${taskSlug}`;
 
-        // Store in MemoryStore
-        this.memoryStore
+        const write: Promise<void> = this.memoryStore
             .set(
                 this.id,
                 itemKey,
@@ -316,11 +318,16 @@ export class Crew extends EventEmitter {
                     tags: metadata.status ? [metadata.status] : [],
                 },
             )
-            .catch((err) => {
-                this.logger.warn('Failed to store task result:', err);
-            });
+            .then(
+                () => {},
+                (error) => {
+                    this.logger.warn('Failed to store task result:', error);
+                },
+            )
+            .finally(() => this.pendingWrites.delete(write));
+        this.pendingWrites.add(write);
 
-        this.logger.info('Task result stored:', {
+        this.logger.info('Storing task result:', {
             key: itemKey,
             task: task.slice(0, 50),
             agent,
@@ -333,6 +340,11 @@ export class Crew extends EventEmitter {
             task,
             timestamp: new Date().toISOString(),
         });
+    }
+
+    /** Resolves once all results recorded so far are in the memory store */
+    private async pendingMemoryWrites(): Promise<void> {
+        await Promise.all(this.pendingWrites);
     }
 
     /**
@@ -353,6 +365,7 @@ export class Crew extends EventEmitter {
      * Load memory from the backend (useful for persistent backends like JSONFileBackend)
      */
     async loadMemory(): Promise<void> {
+        await this.pendingMemoryWrites();
         await this.memoryStore.load(this.id);
         this.logger.info('Memory loaded from backend');
     }
@@ -361,6 +374,7 @@ export class Crew extends EventEmitter {
      * Save memory to the backend (useful for persistent backends like JSONFileBackend)
      */
     async saveMemory(): Promise<void> {
+        await this.pendingMemoryWrites();
         await this.memoryStore.save(this.id);
         this.logger.info('Memory saved to backend');
     }
@@ -375,6 +389,7 @@ export class Crew extends EventEmitter {
         newestItem: number | null;
         agentCounts: Record<string, number>;
     }> {
+        await this.pendingMemoryWrites();
         return this.memoryStore.getStats(this.id);
     }
 
@@ -390,6 +405,7 @@ export class Crew extends EventEmitter {
         tags?: string[];
         relevanceKeywords?: string[];
     }): Promise<string> {
+        await this.pendingMemoryWrites();
         return this.memoryStore.buildContext(this.id, {
             maxTokens: options?.maxTokens,
             maxItems: options?.maxItems,
@@ -405,6 +421,7 @@ export class Crew extends EventEmitter {
      * Clear all memory for this crew
      */
     async clearMemory(): Promise<void> {
+        await this.pendingMemoryWrites();
         await this.memoryStore.clear(this.id);
         this.logger.info('All memory cleared');
     }
@@ -413,17 +430,17 @@ export class Crew extends EventEmitter {
      * Close the memory store (cleanup resources, flush pending writes)
      */
     async closeMemory(): Promise<void> {
+        await this.pendingMemoryWrites();
         await this.memoryStore.close();
         this.logger.info('Memory store closed');
     }
 
     /**
-     * Extract keywords from a task description for matching
-     */
-    /**
      * Find a suitable agent for a task using heuristics first, then LLM fallback
      */
     private async findSuitableAgent(task: string): Promise<Agent | undefined> {
+        if (this.agents.size === 0) return undefined;
+
         const taskKeywords = extractTaskKeywords(task);
         this.logger.debug('Task keywords:', taskKeywords);
 
@@ -460,50 +477,19 @@ export class Crew extends EventEmitter {
             'Using LLM for agent selection (heuristics inconclusive)',
         );
 
-        const agentDescriptions = buildAgentDescriptions(
-            Array.from(this.agents.values()),
-            this.agentPerformance,
-        );
+        const agents = this.getAgents();
+        const prompt = fillTemplate(this.taskAssignmentPrompt, {
+            goal: this.goal,
+            task,
+            agents: buildAgentDescriptions(agents, this.agentPerformance),
+        });
 
-        const prompt = this.taskAssignmentPrompt
-            .replace('{goal}', this.goal)
-            .replace('{task}', task)
-            .replace('{agents}', agentDescriptions);
-
-        try {
-            const response = await withRetry(
-                () =>
-                    this.client.responses.create({
-                        model: this.modelRouter.getModel('agent_selection'),
-                        input: [
-                            {
-                                role: 'user',
-                                content: prompt,
-                            },
-                        ],
-                        ...this.generationParams(),
-                    }),
-                this.logger,
-                'crew:agent-selection',
-            );
-
-            const chosenAgentName = extractTextFromResponse(response)?.trim();
-
-            if (chosenAgentName === 'NONE') {
-                this.logger.warn(`No suitable agent found for task: ${task}`);
-                return undefined;
-            }
-
-            // Find the agent with case-insensitive matching
-            return Array.from(this.agents.values()).find(
-                (agent) =>
-                    agent.getName().toLowerCase() ===
-                    chosenAgentName?.toLowerCase(),
-            );
-        } catch (error) {
-            this.logger.error('Error finding suitable agent:', error);
-            throw error;
-        }
+        const answer = await requestText(this.client, {
+            model: this.modelRouter.getModel('agent_selection'),
+            input: [{ role: 'user', content: prompt }],
+            ...this.generationParams,
+        });
+        return findAgentByAnswer(agents, answer);
     }
 
     /**
@@ -515,104 +501,97 @@ export class Crew extends EventEmitter {
     }
 
     /**
-     * Assign and execute a task using a suitable agent
+     * Assign and execute a task using a suitable agent. Rejects when there is
+     * no such agent or when the agent fails.
      */
     async assignTask(task: string): Promise<string> {
+        return this.performWith(await this.selectAgent(task), task);
+    }
+
+    private async selectAgent(task: string): Promise<Agent> {
         const agent = await this.findSuitableAgent(task);
-
-        if (agent) {
-            this.logger.info(`Assigning task to ${agent.getName()}: ${task}`);
-
-            this.emit(CrewEvent.TASK_ASSIGNED, {
-                crew: this.id,
-                agent: agent.getName(),
-                task,
-                timestamp: Date.now(),
-            });
-
-            try {
-                // Extract keywords from task for relevance scoring
-                const taskKeywords = extractTaskKeywords(task);
-
-                // Build memory context for the agent (scored by task relevance)
-                const memoryContext = await this.buildMemoryContext({
-                    maxTokens: 4000,
-                    maxItems: 10,
-                    relevanceKeywords: taskKeywords,
-                });
-
-                const result = await agent.performTask(
-                    task,
-                    memoryContext,
-                    this.chatHistory,
-                );
-
-                // Update chat history with the result
-                this.updateChatHistory({
-                    role: 'assistant',
-                    name: agent.getName(),
-                    content: result,
-                });
-
-                return result;
-            } catch (error) {
-                this.logger.error(`Error executing task: ${error}`);
-                throw error;
-            }
-        } else {
-            const message = `No suitable agent found for task: ${task}`;
-            this.logger.warn(message);
-            return message;
+        if (!agent) {
+            throw new Error(`No suitable agent found for task: ${task}`);
         }
+        return agent;
     }
 
-    /**
-     * Execute all pending tasks in sequence
-     */
-    async executeAllTasks(): Promise<Record<string, string>> {
-        const results: Record<string, string> = {};
-
-        for (const task of this.pendingTasks) {
-            try {
-                results[task] = await this.assignTask(task);
-            } catch (error) {
-                this.logger.error(`Error executing task "${task}":`, error);
-                results[task] =
-                    `Error: ${error instanceof Error ? error.message : String(error)}`;
-            }
-        }
-
-        // Clear the queue after execution
-        this.pendingTasks = [];
-
-        return results;
-    }
-
-    /**
-     * Execute tasks in parallel
-     */
-    async executeTasksInParallel(): Promise<Record<string, string>> {
-        if (this.pendingTasks.length === 0) {
-            return {};
-        }
-
-        const results: Record<string, string> = {};
-        const taskPromises = this.pendingTasks.map(async (task) => {
-            try {
-                results[task] = await this.assignTask(task);
-            } catch (error) {
-                this.logger.error(`Error executing task "${task}":`, error);
-                results[task] =
-                    `Error: ${error instanceof Error ? error.message : String(error)}`;
-            }
+    private async performWith(agent: Agent, task: string): Promise<string> {
+        this.logger.info(`Assigning task to ${agent.getName()}: ${task}`);
+        this.emit(CrewEvent.TASK_ASSIGNED, {
+            crew: this.id,
+            agent: agent.getName(),
+            task,
+            timestamp: Date.now(),
         });
 
-        await Promise.all(taskPromises);
+        // Build memory context for the agent (scored by task relevance)
+        const memoryContext = await this.buildMemoryContext({
+            maxTokens: 4000,
+            maxItems: 10,
+            relevanceKeywords: extractTaskKeywords(task),
+        });
 
-        // Clear the queue after execution
-        this.pendingTasks = [];
+        const result = await agent.performTask(
+            task,
+            memoryContext,
+            this.chatHistory,
+        );
 
-        return results;
+        this.updateChatHistory({
+            role: 'assistant',
+            name: agent.getName(),
+            content: result,
+        });
+        return result;
+    }
+
+    /** Run a queued task, reporting failure as an outcome instead of throwing */
+    private async executeTask(task: string): Promise<TaskOutcome> {
+        let agent: Agent | undefined;
+        try {
+            agent = await this.selectAgent(task);
+            return {
+                task,
+                status: TaskStatus.COMPLETED,
+                agent: agent.getName(),
+                result: await this.performWith(agent, task),
+            };
+        } catch (error) {
+            this.logger.error(`Error executing task "${task}":`, error);
+            return {
+                task,
+                status: TaskStatus.FAILED,
+                agent: agent?.getName(),
+                error: toError(error),
+            };
+        }
+    }
+
+    /**
+     * Execute all pending tasks in sequence, including tasks that are added
+     * along the way. Failed tasks do not stop the others.
+     *
+     * @returns one outcome per task, in the order they ran
+     */
+    async executeAllTasks(): Promise<TaskOutcome[]> {
+        const outcomes: TaskOutcome[] = [];
+        while (this.pendingTasks.length > 0) {
+            const task = this.pendingTasks.shift() as string;
+            outcomes.push(await this.executeTask(task));
+        }
+        return outcomes;
+    }
+
+    /**
+     * Execute the currently pending tasks in parallel. Tasks added while they
+     * run stay queued for the next call.
+     *
+     * @returns one outcome per task, in the order they were added
+     */
+    async executeTasksInParallel(): Promise<TaskOutcome[]> {
+        const tasks = this.pendingTasks.splice(0);
+        return Promise.all(tasks.map((task) => this.executeTask(task)));
     }
 
     /**
@@ -622,6 +601,7 @@ export class Crew extends EventEmitter {
         instruction: string = "Format your response as a concise answer that addresses the crew's goal",
     ): Promise<string> {
         try {
+            await this.pendingMemoryWrites();
             const finalResponse = await generateFinalResponse(
                 this.synthesisDeps(),
                 this.chatHistory,
@@ -652,6 +632,7 @@ export class Crew extends EventEmitter {
         this.logger.info(`Crew working towards goal: ${this.goal}`);
 
         try {
+            await this.pendingMemoryWrites();
             const summary = await generateGoalSummary(
                 this.synthesisDeps(),
                 this.summarizationPrompt,
@@ -690,10 +671,9 @@ export class Crew extends EventEmitter {
             client: this.client,
             modelRouter: this.modelRouter,
             memoryStore: this.memoryStore,
-            logger: this.logger,
             crewId: this.id,
             goal: this.goal,
-            generationParams: this.generationParams(),
+            generationParams: this.generationParams,
         };
     }
 }

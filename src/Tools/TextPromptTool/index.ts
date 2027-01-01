@@ -1,15 +1,28 @@
-import type { ModelRouter } from '@tinycrew/ModelRouter';
-import Logger from '@tinycrew/utils/logger';
-import { withRetry } from '@tinycrew/utils/retry';
-import type { ModelPurpose, Tool, ToolSchema } from '@tinycrew/utils/types';
 import type OpenAI from 'openai';
-import type { Response } from 'openai/resources/responses/responses';
 
-interface TextPromptConfig {
+import type { ModelRouter } from '../../ModelRouter';
+import Logger from '../../utils/logger';
+import { generationParams, requestText } from '../../utils/responseHelpers';
+import type {
+    ModelPurpose,
+    Tool,
+    ToolParameter,
+    ToolSchema,
+} from '../../utils/types';
+
+export interface TextPromptConfig {
     name: string;
     description: string;
+    /**
+     * Prompt with placeholders that are filled from the tool's arguments:
+     * - `{text}`: the input text
+     * - `{name}` or `{name|default}`: an option; left as it is when it has
+     *   neither a value nor a default
+     * - `{options.name}`: an option; left out when it has no value
+     */
     promptTemplate: string;
     systemPrompt?: string;
+    /** Model for this tool (overrides the model router) */
     model?: string;
     temperature?: number;
     maxTokens?: number;
@@ -24,6 +37,33 @@ interface TextPromptArgs {
     [key: string]: any; // Additional parameters that can be used in the prompt template
 }
 
+const PLACEHOLDER = /\{(options\.)?(\w+)(?:\|([^}]*))?\}/g;
+
+/** Describe the options a template refers to, so that a model can set them */
+function describeOptions(template: string): Record<string, ToolParameter> {
+    const options: Record<string, ToolParameter> = {};
+    for (const [, , name, fallback] of template.matchAll(PLACEHOLDER)) {
+        if (!name || name === 'text') continue;
+        options[name] = {
+            type: 'string',
+            description: fallback
+                ? `Value for "${name}" in the prompt (default: ${fallback})`
+                : `Value for "${name}" in the prompt`,
+        };
+    }
+    return options;
+}
+
+/** A named argument, or undefined if it is missing or null */
+function readArgument(args: unknown, name: string): string | undefined {
+    if (typeof args !== 'object' || args === null) return undefined;
+    if (!Object.hasOwn(args, name)) return undefined;
+
+    const value = (args as Record<string, unknown>)[name];
+    if (value === undefined || value === null) return undefined;
+    return typeof value === 'object' ? JSON.stringify(value) : String(value);
+}
+
 /**
  * TextPromptTool - A configurable tool for text transformations using LLM prompts
  * Similar to Semantic Kernel's prompt functions
@@ -34,7 +74,7 @@ export class TextPromptTool implements Tool {
     public readonly schema: ToolSchema;
     private readonly promptTemplate: string;
     private readonly systemPrompt: string;
-    private readonly model: string;
+    private readonly model?: string;
     private readonly temperature?: number;
     private readonly maxTokens?: number;
     private readonly logger: Logger;
@@ -49,7 +89,7 @@ export class TextPromptTool implements Tool {
         this.systemPrompt =
             config.systemPrompt ||
             'You are a helpful assistant that processes text according to instructions.';
-        this.model = config.model || process.env.DEFAULT_MODEL || 'gpt-4o';
+        this.model = config.model;
         this.temperature = config.temperature; // undefined if not set
         this.maxTokens = config.maxTokens; // undefined if not set
         this.purpose = config.purpose || 'summarization';
@@ -57,7 +97,8 @@ export class TextPromptTool implements Tool {
         this.client = client;
         this.logger = logger || new Logger(`TextPromptTool-${this.name}`);
 
-        // Initialize schema after the name and description are set
+        const options = describeOptions(config.promptTemplate);
+        const hasOptions = Object.keys(options).length > 0;
         this.schema = {
             name: this.name,
             description: this.description,
@@ -68,13 +109,16 @@ export class TextPromptTool implements Tool {
                         type: 'string',
                         description: 'The input text to process',
                     },
-                    // Note: Additional parameters defined based on the prompt template
-                    // will be accessible but aren't explicitly defined in the schema
-                    // This keeps the tool flexible
-                    options: {
-                        type: 'object',
-                        description: 'Additional options for text processing',
-                    },
+                    ...(hasOptions
+                        ? {
+                              options: {
+                                  type: 'object',
+                                  description:
+                                      'Additional options for text processing',
+                                  properties: options,
+                              },
+                          }
+                        : {}),
                 },
                 required: ['text'],
             },
@@ -107,10 +151,10 @@ export class TextPromptTool implements Tool {
      * Get the model to use for this tool
      */
     private getModel(): string {
-        if (this.modelRouter) {
-            return this.modelRouter.getModel(this.purpose);
-        }
-        return this.model;
+        return (
+            this.modelRouter?.resolveModel(this.purpose, this.model) ??
+            (this.model || process.env.DEFAULT_MODEL || 'gpt-4o')
+        );
     }
 
     /**
@@ -118,33 +162,12 @@ export class TextPromptTool implements Tool {
      */
     private populateTemplate(template: string, args: TextPromptArgs): string {
         return template.replace(
-            /\{(\w+)(?:\|([^}]+))?\}/g,
-            (match, key, defaultValue) => {
-                // First check if the key exists directly in args
-                if (key in args) {
-                    return String(args[key]);
-                }
-
-                // Next, check if it's nested in options
-                if (args.options && key in args.options) {
-                    return String(args.options[key]);
-                }
-
-                // If key is "options.X", try to get from args.options.X
-                if (key.startsWith('options.') && args.options) {
-                    const optionKey = key.split('.')[1];
-                    if (optionKey in args.options) {
-                        return String(args.options[optionKey]);
-                    }
-                }
-
-                // Finally use the default value if provided
-                if (defaultValue !== undefined) {
-                    return defaultValue;
-                }
-
-                // Keep the placeholder if no value is found
-                return match;
+            PLACEHOLDER,
+            (placeholder, optionsPrefix, name, fallback) => {
+                const value =
+                    (optionsPrefix ? undefined : readArgument(args, name)) ??
+                    readArgument(args.options, name);
+                return value ?? fallback ?? (optionsPrefix ? '' : placeholder);
             },
         );
     }
@@ -169,27 +192,17 @@ export class TextPromptTool implements Tool {
                 args,
             );
 
-            // Make the LLM request
-            const response = await withRetry(
-                () =>
-                    this.client.responses.create({
-                        model: this.getModel(),
-                        input: [
-                            { role: 'system', content: this.systemPrompt },
-                            { role: 'user', content: populatedPrompt },
-                        ],
-                        ...(this.temperature !== undefined
-                            ? { temperature: this.temperature }
-                            : {}),
-                        ...(this.maxTokens !== undefined
-                            ? { max_output_tokens: this.maxTokens }
-                            : {}),
-                    }),
-                this.logger,
-                `text_prompt_tool:${this.name}`,
-            );
-
-            const result = this.extractTextFromResponse(response);
+            const result = await requestText(this.client, {
+                model: this.getModel(),
+                input: [
+                    { role: 'system', content: this.systemPrompt },
+                    { role: 'user', content: populatedPrompt },
+                ],
+                ...generationParams({
+                    temperature: this.temperature,
+                    maxTokens: this.maxTokens,
+                }),
+            });
             if (!result) {
                 throw new Error('Empty response from LLM');
             }
@@ -207,25 +220,6 @@ export class TextPromptTool implements Tool {
             );
             throw error;
         }
-    }
-
-    private extractTextFromResponse(response: Response): string {
-        if (response.output_text && response.output_text.trim().length > 0) {
-            return response.output_text;
-        }
-
-        const texts: string[] = [];
-        for (const item of response.output ?? []) {
-            if (item.type === 'message') {
-                for (const content of item.content) {
-                    if (content.type === 'output_text') {
-                        texts.push(content.text);
-                    }
-                }
-            }
-        }
-
-        return texts.join('\n').trim();
     }
 }
 

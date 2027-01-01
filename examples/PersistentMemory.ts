@@ -12,10 +12,12 @@
  */
 
 import path from 'node:path';
+
 import Agent from '@tinycrew/Agent';
 import Crew, { type CrewOptions } from '@tinycrew/Crew';
 import { JSONFileBackend, MemoryEvent } from '@tinycrew/Memory';
 import Logger from '@tinycrew/utils/logger';
+import { TaskStatus } from '@tinycrew/utils/types';
 import dedent from 'dedent';
 import OpenAI from 'openai';
 
@@ -57,6 +59,8 @@ async function runPersistentMemoryExample() {
     // Create the crew with persistent memory
     const crew = new Crew(
         {
+            // Memory is stored per crew id, so keep it the same between runs
+            id: 'technology-knowledge-base',
             goal: 'Build a knowledge base about technology topics through research and analysis',
             model: baseModel,
             temperature: 0.5,
@@ -188,9 +192,15 @@ async function runPersistentMemoryExample() {
 
         // Execute tasks
         logger.info('Executing research tasks...');
-        const results = await crew.executeAllTasks();
+        const outcomes = await crew.executeAllTasks();
 
-        logger.info('Tasks completed:', Object.keys(results).length);
+        for (const outcome of outcomes) {
+            if (outcome.status === TaskStatus.FAILED) {
+                logger.error(`Task failed: ${outcome.task}`, outcome.error);
+            } else {
+                logger.info(`Task completed by ${outcome.agent}`);
+            }
+        }
 
         // Save memory explicitly (also happens automatically on each task)
         await crew.saveMemory();

@@ -1,7 +1,23 @@
-import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import {
+    afterAll,
+    afterEach,
+    beforeAll,
+    beforeEach,
+    describe,
+    expect,
+    it,
+} from 'bun:test';
+import {
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    readFileSync,
+    rmSync,
+    symlinkSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+
 import FileWriteTool from '@tinycrew/Tools/FileWriteTool';
 
 describe('FileWriteTool path validation', () => {
@@ -88,5 +104,54 @@ describe('FileWriteTool path validation', () => {
         expect(
             tool.validateInput({ filename: 'test.txt', content: null }),
         ).toBe(false);
+    });
+});
+
+describe('FileWriteTool and symlinks', () => {
+    let root: string;
+    let outside: string;
+    let tool: FileWriteTool;
+
+    beforeEach(() => {
+        root = mkdtempSync(join(tmpdir(), 'tiny-crew-symlink-'));
+        outside = join(root, 'outside');
+        mkdirSync(outside);
+        mkdirSync(join(root, 'base', 'real'), { recursive: true });
+        tool = new FileWriteTool({ basePath: join(root, 'base') });
+    });
+
+    afterEach(() => {
+        rmSync(root, { recursive: true, force: true });
+    });
+
+    it('does not write through a linked directory that leads outside', async () => {
+        symlinkSync(outside, join(root, 'base', 'link'));
+
+        await expect(
+            tool.use({ filename: 'link/new/escape.txt', content: 'x' }),
+        ).rejects.toThrow('Invalid file path');
+        expect(existsSync(join(outside, 'new'))).toBe(false);
+    });
+
+    it('does not create the missing target of a linked file', async () => {
+        symlinkSync(
+            join(outside, 'escape.txt'),
+            join(root, 'base', 'link.txt'),
+        );
+
+        await expect(
+            tool.use({ filename: 'link.txt', content: 'x' }),
+        ).rejects.toThrow('Invalid file path');
+        expect(existsSync(join(outside, 'escape.txt'))).toBe(false);
+    });
+
+    it('follows links that stay inside the base directory', async () => {
+        symlinkSync(join(root, 'base', 'real'), join(root, 'base', 'link'));
+
+        await tool.use({ filename: 'link/file.txt', content: 'x' });
+
+        expect(
+            readFileSync(join(root, 'base', 'real', 'file.txt'), 'utf8'),
+        ).toBe('x');
     });
 });

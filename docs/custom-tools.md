@@ -11,17 +11,20 @@ interface Tool {
     name: string;
     description: string;
     schema: ToolSchema;
-
-    validateInput(args: any): boolean;
     use(args: any): Promise<any>;
-    getCapabilities(): string[];
+
+    // Optional
+    validateInput?(args: any): boolean | Promise<boolean>;
+    getCapabilities?(): string[];
 }
 ```
+
+An agent may call tools several times in a row before it answers. `maxToolRounds` in its configuration limits this (default: 10).
 
 ## Basic Tool Example
 
 ```typescript
-import { Tool, ToolSchema } from 'tiny-crew/utils/types';
+import type { Tool, ToolSchema } from 'tiny-crew/utils/types';
 import Logger from 'tiny-crew/utils/logger';
 
 export class WeatherTool implements Tool {
@@ -52,7 +55,7 @@ export class WeatherTool implements Tool {
                     default: 'celsius'
                 }
             },
-            required: ['location', 'units']  // All parameters must be required
+            required: ['location', 'units']
         }
     };
 
@@ -70,8 +73,9 @@ export class WeatherTool implements Tool {
         this.logger.info(`Getting weather for ${args.location}`);
 
         // Call weather API
+        const query = new URLSearchParams(args);
         const response = await fetch(
-            `https://api.weather.com/v1/current?location=${args.location}&units=${args.units}`,
+            `https://api.weather.com/v1/current?${query}`,
             { headers: { 'Authorization': `Bearer ${this.apiKey}` } }
         );
 
@@ -92,29 +96,32 @@ export class WeatherTool implements Tool {
 
 ## Tool Schema Requirements
 
-OpenAI's strict mode requires all parameters to be marked as required:
+When every parameter is required, TinyCrew turns on OpenAI's strict mode, which guarantees that the arguments match your schema:
 
 ```typescript
-// Correct: All parameters required with defaults
+// Strict mode: every parameter is required
 parameters: {
     type: 'object',
     properties: {
         url: { type: 'string', description: 'URL to process' },
-        format: { type: 'string', description: 'Output format', default: 'json' }
+        // Nullable instead of optional
+        format: { type: ['string', 'null'], description: 'Output format, or null for JSON' }
     },
-    required: ['url', 'format']  // All parameters must be required
+    required: ['url', 'format']
 }
 
-// Incorrect: Optional parameters not supported in strict mode
+// No strict mode: 'format' is optional
 parameters: {
     type: 'object',
     properties: {
         url: { type: 'string', description: 'URL to process' },
         format: { type: 'string', description: 'Output format' }
     },
-    required: ['url']  // Missing 'format' - will fail in strict mode
+    required: ['url']
 }
 ```
+
+Both work. Without strict mode the model usually follows the schema but may not, so check the arguments in `validateInput`.
 
 ## Registering Tools with Agents
 
@@ -146,10 +153,11 @@ import { FileWriteTool } from 'tiny-crew/Tools/FileWriteTool';
 
 const fileWriter = new FileWriteTool({
     basePath: './data',
-    allowedExtensions: ['.txt', '.md', '.json', '.py'],
-    maxFileSize: 1024 * 1024  // 1MB
+    allowedExtensions: ['.txt', '.md', '.json', '.py']
 });
 ```
+
+Files outside `basePath` are refused, including those reached through a symbolic link.
 
 ### WebScrapeTool
 
@@ -161,9 +169,14 @@ import { WebScrapeTool } from 'tiny-crew/Tools/WebScrapeTool';
 const scraper = new WebScrapeTool({
     allowedDomains: ['example.com', 'api.example.com'],
     blockedDomains: ['malicious.com'],
-    timeout: 30000
+    defaultTimeout: 30000,            // Default: 10 seconds
+    maxResponseSize: 1024 * 1024      // Default: 5MB
 });
 ```
+
+Addresses on this machine and its private networks are blocked, also when a page redirects to them. Set `allowPrivateNetworks: true` to scrape internal sites, but only if you control the URLs.
+
+> **Note:** The host name is looked up once for this check and again for the request. Someone who controls the DNS server can change the answer in between, so restrict outgoing traffic on the network as well if agents handle untrusted URLs.
 
 ### TextPromptTool
 
@@ -176,14 +189,13 @@ const translator = new TextPromptTool({
     name: 'Translator',
     description: 'Translate text between languages',
     model: 'gpt-4o-mini',
-    promptTemplate: 'Translate the following text from {source_lang} to {target_lang}:\n\n{text}',
-    parameters: {
-        text: { type: 'string', description: 'Text to translate' },
-        source_lang: { type: 'string', description: 'Source language' },
-        target_lang: { type: 'string', description: 'Target language' }
-    }
+    promptTemplate: 'Translate the following text from {source_lang|English} to {target_lang}:\n\n{text}'
 }, openai);
+
+await translator.use({ text: 'Good morning', target_lang: 'Greek' });
 ```
+
+`{text}` is the input. Every other placeholder becomes an option the agent can set, with an optional default after `|`.
 
 ## Tool Security Best Practices
 
@@ -225,8 +237,10 @@ private sanitizePath(filename: string): string {
     // Resolve to absolute path within base directory
     const resolved = path.resolve(this.basePath, filename);
 
-    // Ensure path is within base directory
-    if (!resolved.startsWith(path.resolve(this.basePath))) {
+    // Ensure path is within base directory. Comparing with startsWith() would
+    // also accept a sibling such as /data-old for /data
+    const relative = path.relative(this.basePath, resolved);
+    if (relative.split(path.sep)[0] === '..' || path.isAbsolute(relative)) {
         throw new Error('Path escapes base directory');
     }
 
@@ -253,55 +267,25 @@ public async use(args: any): Promise<any> {
 }
 ```
 
-## Creating a Plugin System
+## Reacting to Crew Activity
 
-For more complex extensions, create plugins:
+To add analytics, logging, or notifications, listen to events instead of writing a tool:
 
 ```typescript
-interface TinyCrewPlugin {
-    name: string;
-    description: string;
+import { AgentEvent, CrewEvent } from 'tiny-crew';
 
-    initialize(context: PluginContext): Promise<void>;
+crew.on(CrewEvent.TASK_ASSIGNED, ({ agent, task }) => {
+    console.log(`${agent} starts: ${task}`);
+});
 
-    hooks?: {
-        onTaskStart?: (task: Task) => void;
-        onTaskComplete?: (result: TaskResult) => void;
-        onMemoryUpdate?: (update: MemoryUpdate) => void;
-        onError?: (error: Error) => void;
-    };
+for (const agent of crew.getAgents()) {
+    agent.on(AgentEvent.TOOL_USED, ({ tool, args }) => {
+        console.log(`${agent.getName()} used ${tool}`, args);
+    });
+    agent.on(AgentEvent.TASK_FAILED, ({ task, error }) => {
+        console.error(`${task} failed:`, error);
+    });
 }
-
-// Example: Analytics Plugin
-const analyticsPlugin: TinyCrewPlugin = {
-    name: 'AnalyticsPlugin',
-    description: 'Tracks and analyzes agent performance',
-
-    async initialize(context) {
-        // Set up analytics connection
-        this.analytics = new AnalyticsClient(context.config);
-    },
-
-    hooks: {
-        onTaskComplete: (result) => {
-            this.analytics.track('task_completed', {
-                agent: result.agent,
-                duration: result.duration,
-                success: true
-            });
-        },
-
-        onError: (error) => {
-            this.analytics.track('error', {
-                message: error.message,
-                stack: error.stack
-            });
-        }
-    }
-};
-
-// Register plugin with crew
-crew.registerPlugin(analyticsPlugin);
 ```
 
 ## Testing Tools
@@ -336,5 +320,4 @@ describe('WeatherTool', () => {
 
 ## See Also
 
-- [Memory Tools](./memory-tools.md) - Built-in tools for agent memory management
 - [Getting Started](./getting-started.md) - Basic setup and usage

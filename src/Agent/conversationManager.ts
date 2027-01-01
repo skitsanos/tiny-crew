@@ -6,10 +6,17 @@
  * `summarize` function (which closes over the OpenAI client + model choice).
  */
 
-import type Logger from '@tinycrew/utils/logger';
-import type { ConversationMessage } from '@tinycrew/utils/types';
-import { AgentEvent } from '@tinycrew/utils/types';
-import type { SummarizeResult } from './conversation';
+import type Logger from '../utils/logger';
+import type { ConversationMessage } from '../utils/types';
+import { AgentEvent } from '../utils/types';
+import {
+    isSummaryMessage,
+    startsWithSystemPrompt,
+    type SummarizeResult,
+} from './conversation';
+
+/** Recent messages that summarization leaves as they are */
+const DEFAULT_KEEP_RECENT = 10;
 
 type EmitFn = (event: AgentEvent, payload: Record<string, unknown>) => void;
 
@@ -47,14 +54,23 @@ export class ConversationManager {
         return this.history.length;
     }
 
-    /** History to feed into the next task (excludes the just-added message) */
-    historyForTask(): ConversationMessage[] {
-        return this.opts.autoManageHistory ? this.history.slice(0, -1) : [];
+    /** What came before a message of this history, as context for its task */
+    historyBefore(message: ConversationMessage): ConversationMessage[] {
+        return this.opts.autoManageHistory
+            ? this.history.slice(0, this.history.lastIndexOf(message))
+            : [];
+    }
+
+    /** Take back a message, e.g. because it never got an answer */
+    remove(message: ConversationMessage): void {
+        const index = this.history.lastIndexOf(message);
+        if (index !== -1) this.history.splice(index, 1);
     }
 
     clear(): void {
         const previousLength = this.history.length;
         this.history = [];
+        this.summary = '';
         this.opts.emit(AgentEvent.HISTORY_CLEARED, {
             agent: this.opts.agentName,
             previousLength,
@@ -80,24 +96,29 @@ export class ConversationManager {
     }
 
     /**
-     * Trim to maxHistoryMessages, preserving a leading system message. When
-     * summarization is enabled and history is large, summarize instead.
+     * Trim to maxHistoryMessages, preserving a leading system message and the
+     * rolling summary. When summarization is enabled and history is large,
+     * summarize first.
      */
     private async trim(): Promise<void> {
-        const toRemove = this.history.length - this.opts.maxHistoryMessages;
-        if (toRemove <= 0) return;
+        const max = this.opts.maxHistoryMessages;
 
         if (
             this.opts.enableSummarization &&
             this.estimateTokens() > this.opts.summarizationThreshold
         ) {
-            await this.summarize();
-            return;
+            await this.summarize(
+                Math.min(DEFAULT_KEEP_RECENT, Math.max(1, Math.floor(max / 2))),
+            );
         }
 
-        const hasSystemFirst = this.history[0]?.role === 'system';
-        const startIndex = hasSystemFirst ? 1 : 0;
-        this.history.splice(startIndex, toRemove);
+        const toRemove = this.history.length - max;
+        if (toRemove <= 0) return;
+
+        this.history.splice(
+            Math.min(this.leadingCount(), Math.max(0, max - 1)),
+            toRemove,
+        );
 
         this.opts.emit(AgentEvent.HISTORY_TRIMMED, {
             agent: this.opts.agentName,
@@ -106,6 +127,13 @@ export class ConversationManager {
             timestamp: Date.now(),
         });
         this.opts.logger.debug(`Trimmed ${toRemove} messages from history`);
+    }
+
+    /** Number of messages at the start that trimming should not touch */
+    private leadingCount(): number {
+        const systemCount = startsWithSystemPrompt(this.history) ? 1 : 0;
+        const next = this.history[systemCount];
+        return next && isSummaryMessage(next) ? systemCount + 1 : systemCount;
     }
 
     /** Rough token estimate (~4 chars/token) including the summary */
@@ -118,14 +146,20 @@ export class ConversationManager {
     }
 
     /** Summarize older history, keeping the most recent `keepRecentCount` */
-    async summarize(keepRecentCount = 10): Promise<string> {
+    async summarize(keepRecentCount = DEFAULT_KEEP_RECENT): Promise<string> {
+        const current = this.history;
+        const snapshot = [...current];
         const result = await this.opts.summarize(
-            this.history,
+            snapshot,
             this.summary,
             keepRecentCount,
         );
 
-        this.history = result.history;
+        // Cleared, replaced or summarized by someone else in the meantime
+        if (this.history !== current) return this.summary;
+
+        const arrivedSince = current.filter((m) => !snapshot.includes(m));
+        this.history = [...result.history, ...arrivedSince];
 
         if (result.didSummarize) {
             this.summary = result.summary;

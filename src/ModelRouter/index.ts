@@ -5,7 +5,7 @@
  * and more capable models for complex reasoning.
  */
 
-import type { ModelPurpose, ModelRouterConfig } from '@tinycrew/utils/types';
+import type { ModelPurpose, ModelRouterConfig } from '../utils/types';
 
 /**
  * Environment variable names for each model purpose
@@ -87,7 +87,7 @@ export class ModelRouter {
      * Create a ModelRouter from environment variables
      *
      * Reads:
-     * - DEFAULT_MODEL: Fallback model for all purposes
+     * - DEFAULT_MODEL (unless `defaultModel` is passed): Fallback model for all purposes
      * - MODEL_AGENT_SELECTION: Model for agent selection
      * - MODEL_TASK_EXECUTION: Model for task execution
      * - MODEL_TOOL_SYNTHESIS: Model for tool synthesis
@@ -98,9 +98,10 @@ export class ModelRouter {
      * - MODEL_TRANSLATION: Model for translation
      * - MODEL_PLANNING: Model for planning
      */
-    static fromEnv(): ModelRouter {
-        const defaultModel =
-            process.env.DEFAULT_MODEL || DEFAULT_MODEL_FALLBACK;
+    static fromEnv(
+        defaultModel: string = process.env.DEFAULT_MODEL ||
+            DEFAULT_MODEL_FALLBACK,
+    ): ModelRouter {
         const models: Partial<Record<ModelPurpose, string>> = {};
 
         for (const [purpose, envVar] of Object.entries(ENV_VAR_MAP)) {

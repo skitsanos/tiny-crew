@@ -14,7 +14,7 @@ Welcome to the TinyCrew documentation. TinyCrew is a TypeScript framework for bu
 | [Response Streaming](./streaming.md) | Real-time response streaming |
 | [Agent Messaging](./agent-messaging.md) | Agent-to-agent communication |
 | [Structured Output](./structured-output.md) | Type-safe JSON responses with Zod schemas |
-| [Memory Tools](./memory-tools.md) | Tools for agent memory management |
+| [Memory Tools](./memory-tools.md) | Design for agent-managed memory (not implemented) |
 | [Custom Tools](./custom-tools.md) | Creating your own tools |
 | [Advanced Patterns](./advanced-patterns.md) | Persona agents, behavioral modeling, structured protocols |
 | [Testing Guide](./testing.md) | Mock clients and testing patterns |
@@ -98,7 +98,7 @@ Extensions that allow agents to interact with external services, files, and APIs
 interface AgentConfig {
     name: string;                    // Agent name
     goal: string;                    // Agent's purpose
-    model?: string;                  // LLM model (default: gpt-4o-mini)
+    model?: string;                  // LLM model (default: the crew's, or DEFAULT_MODEL)
     temperature?: number;            // Response randomness
     maxTokens?: number;              // Max response tokens
     maxHistoryMessages?: number;     // History limit (default: 50)
@@ -108,6 +108,7 @@ interface AgentConfig {
     summarizationModel?: string;     // Model for summarization tasks
     systemPrompt?: string;           // Custom system prompt
     capabilities?: string[];         // Agent capabilities
+    maxToolRounds?: number;          // Tool call rounds before a final answer (default: 10)
     preferredModel?: string;         // Override model for this agent
     responseSchema?: {               // Structured output with Zod schema
         schema: ZodSchema;           // Zod schema for response validation
@@ -124,19 +125,38 @@ interface AgentConfig {
 |--------|-------------|
 | `addAgent(agent)` | Add an agent to the crew |
 | `addTask(description)` | Add a task to the queue |
-| `executeAllTasks()` | Execute all tasks sequentially |
-| `executeTasksInParallel()` | Execute tasks in parallel |
+| `assignTask(description)` | Run one task now and return its result; rejects if it fails |
+| `executeAllTasks()` | Execute all tasks sequentially and return their outcomes |
+| `executeTasksInParallel()` | Execute tasks in parallel and return their outcomes |
 | `achieveCrewGoal()` | Generate final summary |
 | `provideFinalResponse(prompt)` | Generate custom final response |
+
+### Task Outcomes
+
+A failing task does not stop the others. Both `execute…` methods return one outcome per task, in the order the tasks were added:
+
+```typescript
+import { TaskStatus } from 'tiny-crew';
+
+for (const outcome of await crew.executeAllTasks()) {
+    if (outcome.status === TaskStatus.COMPLETED) {
+        console.log(`${outcome.agent}: ${outcome.result}`);
+    } else {
+        console.error(`${outcome.task} failed:`, outcome.error);
+    }
+}
+```
 
 ### Events
 
 | Event | Description |
 |-------|-------------|
 | `TASK_ASSIGNED` | Task assigned to an agent |
-| `TASK_COMPLETED` | Task completed |
 | `MEMORY_UPDATED` | Shared memory updated |
 | `GOAL_ACHIEVED` | Crew goal achieved |
+| `GOAL_FAILED` | Crew goal summary could not be generated |
+
+To follow single tasks, listen to the agents' `TASK_COMPLETED` and `TASK_FAILED` events.
 
 ## Examples
 
@@ -193,18 +213,35 @@ Run tests with Bun:
 bun test
 ```
 
+Tests that call the real API cost money, so they only run on request:
+
+```bash
+RUN_LIVE_TESTS=1 bun test tests/structured-output.test.ts
+```
+
 Test files:
 - `tests/agent-conversation.test.ts` - Conversation history tests
 - `tests/agent-streaming.test.ts` - Streaming tests
 - `tests/agent-messaging.test.ts` - Messaging tests
 - `tests/agent-summarization.test.ts` - Summarization tests
+- `tests/conversation-summary.test.ts` - Summaries while messages keep arriving
+- `tests/agent-tools.test.ts` - Tool rounds, strict schemas, failures, and model choice
+- `tests/api-retries.test.ts` - Retries of failed API requests
+- `tests/message-bus.test.ts` - Request/reply and handler delivery
+- `tests/crew.test.ts` - Task outcomes, memory, and agent selection
 - `tests/model-router.test.ts` - Model routing tests
 - `tests/rate-limiter.test.ts` - Rate limiter tests
 - `tests/structured-output.test.ts` - Structured output with Zod schemas
 - `tests/orchestration.test.ts` - Multi-agent orchestration patterns
 - `tests/memory.test.ts` - Memory system tests
+- `tests/memory-concurrency.test.ts` - Overlapping memory reads and writes
 - `tests/fileWriteTool.test.ts` - File write tool tests
 - `tests/webscrapper.test.ts` - Web scraper tool tests
+- `tests/webscrape-safety.test.ts` - Web scraper redirects, limits, and private networks
+- `tests/text-prompt-tool.test.ts` - Prompt tool templates and model choice
+- `tests/logger.test.ts` - Logger tests
+- `tests/package-entry.test.ts` - Package exports
+- `tests/mock-openai.test.ts` - Mock client tests
 
 ### Mock Client Utility
 
@@ -227,7 +264,7 @@ expect(stats.totalCalls).toBe(1);
 
 1. Create a feature branch
 2. Make changes with tests
-3. Run `bun test` to verify
+3. Run `bun run format`, `bun run lint`, `bun run typecheck`, and `bun test`
 4. Submit a pull request
 
 ## License

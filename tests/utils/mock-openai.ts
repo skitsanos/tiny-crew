@@ -15,7 +15,7 @@ import type { Response } from 'openai/resources/responses/responses';
 export interface MockResponseConfig {
     /** Text responses to return in sequence */
     responses?: string[];
-    /** Tool calls to simulate */
+    /** Tool calls to make before the text response of each task */
     toolCalls?: Array<{
         name: string;
         arguments: Record<string, any>;
@@ -85,6 +85,7 @@ export function createMockOpenAIClient(config: MockResponseConfig = {}): {
             create: async (params: {
                 model: string;
                 input: any[];
+                previous_response_id?: string;
                 tools?: any[];
                 temperature?: number;
                 max_output_tokens?: number;
@@ -109,31 +110,35 @@ export function createMockOpenAIClient(config: MockResponseConfig = {}): {
                     throw error;
                 }
 
-                // Get response text
-                const responseText = responses[callCount % responses.length];
-                callCount++;
+                // A follow-up request carries the tool results, so only the
+                // first request of a task is answered with tool calls
+                const callsTools =
+                    !!toolCalls?.length && !params.previous_response_id;
 
-                // Build response output
-                const output: any[] = [];
-
-                // Add tool calls if configured
-                if (toolCalls && toolCalls.length > 0) {
-                    for (const tc of toolCalls) {
-                        output.push({
-                            type: 'function_call',
-                            id: `call_${Date.now()}_${Math.random().toString(36).slice(2)}`,
-                            name: tc.name,
-                            arguments: JSON.stringify(tc.arguments),
-                        });
-                    }
+                let responseText = '';
+                let output: any[];
+                if (callsTools) {
+                    output = toolCalls.map((tc, index) => ({
+                        type: 'function_call',
+                        id: `fc_${stats.totalCalls}_${index}`,
+                        call_id: `call_${stats.totalCalls}_${index}`,
+                        name: tc.name,
+                        arguments: JSON.stringify(tc.arguments),
+                    }));
+                } else {
+                    responseText =
+                        responses[callCount % responses.length] ?? '';
+                    callCount++;
+                    output = [
+                        {
+                            type: 'message',
+                            role: 'assistant',
+                            content: [
+                                { type: 'output_text', text: responseText },
+                            ],
+                        },
+                    ];
                 }
-
-                // Add text response
-                output.push({
-                    type: 'message',
-                    role: 'assistant',
-                    content: [{ type: 'output_text', text: responseText }],
-                });
 
                 return {
                     id: `mock-response-${stats.totalCalls}`,

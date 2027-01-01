@@ -22,6 +22,9 @@
         "strict": true,
         "skipLibCheck": true,
         "noFallthroughCasesInSwitch": true,
+        // On in projects made with `bun init`, and the package ships its source
+        "noUncheckedIndexedAccess": true,
+        "noImplicitOverride": true,
         // Some stricter flags (disabled by default)
         "noUnusedLocals": true,
         "noUnusedParameters": true,

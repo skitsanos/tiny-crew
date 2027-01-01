@@ -10,6 +10,7 @@ import {
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+
 import {
     createMemoryItem,
     estimateTokens,
@@ -182,7 +183,7 @@ describe('Memory System', () => {
                 tags: ['important'],
             });
             expect(results.length).toBe(1);
-            expect(results[0].key).toBe('tagged1');
+            expect(results[0]?.key).toBe('tagged1');
         });
 
         it('queries items by keywords', async () => {
@@ -214,7 +215,7 @@ describe('Memory System', () => {
                 keywords: ['machine', 'learning'],
             });
             expect(results.length).toBe(1);
-            expect(results[0].key).toBe('k1');
+            expect(results[0]?.key).toBe('k1');
         });
 
         it('limits query results', async () => {

@@ -3,6 +3,7 @@ import Crew from '@tinycrew/Crew';
 import { FileWriteTool } from '@tinycrew/Tools/FileWriteTool';
 import { WebScrapeTool } from '@tinycrew/Tools/WebScrapeTool';
 import Logger from '@tinycrew/utils/logger';
+import { TaskStatus } from '@tinycrew/utils/types';
 import dedent from 'dedent';
 import OpenAI from 'openai';
 
@@ -165,10 +166,14 @@ async function runWebScrapeExample() {
 
         // Execute tasks
         logger.info('Executing tasks...');
-        const results = await crew.executeAllTasks();
+        const outcomes = await crew.executeAllTasks();
+        const failed = outcomes.filter(
+            (outcome) => outcome.status === TaskStatus.FAILED,
+        );
 
-        logger.info('All tasks completed. Generating final summary...', {
-            taskCount: Object.keys(results).length,
+        logger.info('All tasks finished. Generating final summary...', {
+            taskCount: outcomes.length,
+            failedCount: failed.length,
         });
 
         // Generate final summary

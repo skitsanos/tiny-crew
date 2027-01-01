@@ -158,7 +158,7 @@ const ReviewSchema = z.object({
 Always validate the parsed response:
 
 ```typescript
-const result = await agent.performTask(prompt);
+const result = await agent.performTask('Extract the data: ...');
 const parsed = JSON.parse(result);
 
 const validation = MySchema.safeParse(parsed);

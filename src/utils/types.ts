@@ -26,6 +26,24 @@ export enum TaskStatus {
     FAILED = 'failed',
 }
 
+/** How a queued crew task ended */
+export type TaskOutcome =
+    | {
+          task: string;
+          status: TaskStatus.COMPLETED;
+          agent: string;
+          result: string;
+          error?: undefined;
+      }
+    | {
+          task: string;
+          status: TaskStatus.FAILED;
+          /** Missing when no agent could be selected */
+          agent?: string;
+          result?: undefined;
+          error: Error;
+      };
+
 export interface Task {
     id: string;
     description: string;
@@ -47,16 +65,15 @@ export interface Task {
  * The framework passes the value through; the model validates it.
  */
 export type ReasoningEffort =
-    | 'none'
-    | 'minimal'
-    | 'low'
-    | 'medium'
-    | 'high'
-    | 'xhigh';
+    'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
 
 // Agent configuration interfaces
 export interface AgentConfig {
     name: string;
+    /**
+     * Model for this agent. Used for every purpose the ModelRouter has no
+     * specific model for.
+     */
     model?: string;
     goal: string;
     expectedOutput?: string;
@@ -66,6 +83,11 @@ export interface AgentConfig {
     /** Reasoning effort for reasoning-capable models (e.g. gpt-5.x) */
     reasoningEffort?: ReasoningEffort;
     capabilities?: string[]; // What this agent is good at
+    /**
+     * How many times in a row the model may call tools before it has to give
+     * its final answer. Default: 10
+     */
+    maxToolRounds?: number;
     metadata?: Record<string, any>;
     /** Preferred model for task execution (overrides ModelRouter for this agent) */
     preferredModel?: string;
@@ -111,14 +133,21 @@ export interface AgentConfig {
 
 // Tool-related interfaces
 export interface ToolParameter {
-    type: string;
-    description: string;
+    /** JSON Schema type; use e.g. `['string', 'null']` for a nullable value */
+    type: string | string[];
+    description?: string;
     enum?: any[];
     default?: any;
     minimum?: number;
     maximum?: number;
     format?: string;
     pattern?: string;
+    /** Element schema, for arrays */
+    items?: ToolParameter;
+    /** Property schemas, for objects */
+    properties?: Record<string, ToolParameter>;
+    required?: string[];
+    additionalProperties?: boolean;
 }
 
 export interface ToolSchema {
@@ -151,7 +180,16 @@ export interface ToolResultMetadata {
 
 // Crew-related interfaces
 export interface CrewConfig {
+    /**
+     * Identifies the crew's memory. Set a stable value to find the same memory
+     * again in a later run; by default every crew gets a random id.
+     */
+    id?: string;
     goal: string;
+    /**
+     * Default model for the crew and its agents (overrides DEFAULT_MODEL).
+     * Ignored when a custom ModelRouter is passed.
+     */
     model?: string;
     temperature?: number;
     maxTokens?: number;
@@ -223,10 +261,7 @@ export enum AgentEvent {
  * Streaming chunk types for progressive response delivery
  */
 export type StreamChunkType =
-    | 'text'
-    | 'tool_call_start'
-    | 'tool_call_end'
-    | 'done';
+    'text' | 'tool_call_start' | 'tool_call_end' | 'done';
 
 export interface StreamChunk {
     type: StreamChunkType;

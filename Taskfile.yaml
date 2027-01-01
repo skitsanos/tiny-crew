@@ -9,8 +9,8 @@ tasks:
   run:
     cmds:
       - |
-        bun run src/index.ts
-    desc: Run the application
+        bun run examples/AiTrendsReport.ts
+    desc: Run the AI trends report example
 
   check-llm:
     cmds:

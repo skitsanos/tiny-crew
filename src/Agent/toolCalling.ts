@@ -5,7 +5,10 @@
  * extracting tool calls from responses, and parsing tool arguments.
  */
 
-import type { Tool } from '@tinycrew/utils/types';
+import type { FunctionTool } from 'openai/resources/responses/responses';
+
+import type { Tool, ToolParameter } from '../utils/types';
+import { toStrictSchema } from './strictSchema';
 
 export interface ExtractedToolCall {
     call_id: string;
@@ -17,18 +20,21 @@ export type ToolArgsResult =
     | { success: true; args: Record<string, any> }
     | { success: false; error: string; args: Record<string, any> };
 
-/** Build strict Responses API function definitions for a set of tools */
-export function buildToolDefinitions(tools: Map<string, Tool>): Array<any> {
-    return Array.from(tools.values()).map((tool) => ({
-        type: 'function' as const,
-        name: tool.schema.name,
-        description: tool.schema.description,
-        parameters: {
-            ...tool.schema.parameters,
-            additionalProperties: false,
-        },
-        strict: true,
-    }));
+/**
+ * Build Responses API function definitions for a set of tools. Strict mode is
+ * used whenever the tool's schema allows it.
+ */
+export function buildToolDefinitions(tools: Map<string, Tool>): FunctionTool[] {
+    return Array.from(tools.values()).map(({ schema }) => {
+        const strictParameters = toStrictSchema(schema.parameters);
+        return {
+            type: 'function',
+            name: schema.name,
+            description: schema.description,
+            parameters: strictParameters ?? { ...schema.parameters },
+            strict: strictParameters !== null,
+        };
+    });
 }
 
 /** Render a human-readable instruction describing the available tools */
@@ -59,7 +65,7 @@ export function buildToolInstruction(tools: Map<string, Tool>): string {
 function describeTool(tool: Tool): string {
     const required = tool.schema.parameters.required ?? [];
     const properties = Object.entries(tool.schema.parameters.properties ?? {})
-        .map(([key, value]: [string, any]) => {
+        .map(([key, value]: [string, ToolParameter]) => {
             const requiredFlag = required.includes(key) ? ' (required)' : '';
             const description = value.description ?? 'no description provided';
             return `- ${key}${requiredFlag}: ${description}`;
