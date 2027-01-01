@@ -1248,7 +1248,10 @@ ${this.expectedOutput ? `Expected output format: ${this.expectedOutput}` : ''}`;
         try {
             const result = await withTimeLimit(limit, async (signal) => {
                 if (tool.validateInput && !(await tool.validateInput(args))) {
-                    throw new Error(`Invalid arguments for tool ${toolName}`);
+                    const reason = await tool.explainInvalidInput?.(args);
+                    throw new Error(
+                        `Invalid arguments for tool ${toolName}${reason ? `: ${reason}` : ''}`,
+                    );
                 }
                 signal.throwIfAborted();
                 return tool.use(args, { ...context, signal });
