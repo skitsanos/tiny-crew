@@ -81,6 +81,22 @@ const memoryStore = new MemoryStore(backend, {
 });
 ```
 
+## What Agents Get to See
+
+An agent in a crew gets the earlier results from memory along with its task, each of them once. `maxContextTokens` limits how much that is (default: 16000, estimated at 4 characters per token):
+
+```typescript
+const crew = new Crew({ goal: 'Write a book' }, new OpenAI(), [], {
+    maxContextTokens: 40_000
+});
+```
+
+When there is more, the results that are most relevant to the task go first, and the last one that fits is shortened. Raise the limit if agents work on long texts. Set it to `0` to send no earlier results.
+
+`getChatHistory()` still lists all results. Agents only get the other messages from it, such as the conversation you passed to the constructor.
+
+`achieveCrewGoal()` and `provideFinalResponse()` use up to 100 of the latest results, without a token limit.
+
 ## Keyword-Aware Relevance
 
 When building context for agents, the memory system scores items by keyword relevance to the current task:

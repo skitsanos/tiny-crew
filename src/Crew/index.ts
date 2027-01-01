@@ -56,7 +56,17 @@ export interface CrewOptions {
      * from the environment, with the crew's `model` as its default model.
      */
     modelRouter?: ModelRouter;
+    /**
+     * How much of the crew's memory an agent gets with its task, in estimated
+     * tokens. What is most relevant to the task comes first. Default: 16000
+     */
+    maxContextTokens?: number;
 }
+
+const DEFAULT_MAX_CONTEXT_TOKENS = 16_000;
+
+/** The token limit is what counts; this only keeps the query bounded */
+const MAX_CONTEXT_ITEMS = 100;
 
 /**
  * Enhanced Crew class for agent orchestration
@@ -69,6 +79,9 @@ export class Crew extends EventEmitter {
     private readonly logger: Logger;
     private readonly client: OpenAI;
     private readonly chatHistory: ConversationMessage[];
+    /** Messages of the chat history that are in the memory store as well */
+    private readonly inMemory = new WeakSet<ConversationMessage>();
+    private readonly maxContextTokens: number;
     private readonly taskAssignmentPrompt: string;
     private readonly summarizationPrompt: string;
     private readonly pendingTasks: string[];
@@ -95,6 +108,8 @@ export class Crew extends EventEmitter {
         this.agents = new Map();
         this.client = client;
         this.chatHistory = [...chatHistory];
+        this.maxContextTokens =
+            options?.maxContextTokens ?? DEFAULT_MAX_CONTEXT_TOKENS;
         this.pendingTasks = [];
         this.agentPerformance = new Map();
         this.generationParams = generationParams(config);
@@ -283,6 +298,27 @@ export class Crew extends EventEmitter {
      */
     getChatHistory(): ConversationMessage[] {
         return [...this.chatHistory];
+    }
+
+    /** Add a result that storeTaskResult() has recorded to the chat history */
+    private addResultToHistory(content: string, name?: string): void {
+        const message: ConversationMessage = {
+            role: 'assistant',
+            content,
+            ...(name ? { name } : {}),
+        };
+        this.inMemory.add(message);
+        this.updateChatHistory(message);
+    }
+
+    /**
+     * The chat history without the crew's own results. Models get those from
+     * the memory store, so sending them here would repeat them.
+     */
+    private conversation(): ConversationMessage[] {
+        return this.chatHistory.filter(
+            (message) => !this.inMemory.has(message),
+        );
     }
 
     /**
@@ -531,22 +567,18 @@ export class Crew extends EventEmitter {
 
         // Build memory context for the agent (scored by task relevance)
         const memoryContext = await this.buildMemoryContext({
-            maxTokens: 4000,
-            maxItems: 10,
+            maxTokens: this.maxContextTokens,
+            maxItems: MAX_CONTEXT_ITEMS,
             relevanceKeywords: extractTaskKeywords(task),
         });
 
         const result = await agent.performTask(
             task,
             memoryContext,
-            this.chatHistory,
+            this.conversation(),
         );
 
-        this.updateChatHistory({
-            role: 'assistant',
-            name: agent.getName(),
-            content: result,
-        });
+        this.addResultToHistory(result, agent.getName());
         return result;
     }
 
@@ -608,7 +640,7 @@ export class Crew extends EventEmitter {
             await this.pendingMemoryWrites();
             const finalResponse = await generateFinalResponse(
                 this.synthesisDeps(),
-                this.chatHistory,
+                this.conversation(),
                 instruction,
             );
 
@@ -617,10 +649,7 @@ export class Crew extends EventEmitter {
             }
 
             this.storeTaskResult('AI Assistant', 'Final Answer', finalResponse);
-            this.updateChatHistory({
-                role: 'assistant',
-                content: finalResponse,
-            });
+            this.addResultToHistory(finalResponse);
 
             return finalResponse;
         } catch (error) {

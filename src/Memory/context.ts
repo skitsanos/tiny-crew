@@ -71,5 +71,6 @@ export function buildContextString(
         break;
     }
 
-    return lines.join('');
+    // A heading without any results would only confuse the model
+    return lines.length > 1 ? lines.join('') : '';
 }

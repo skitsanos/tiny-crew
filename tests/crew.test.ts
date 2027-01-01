@@ -8,12 +8,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { Agent } from '@tinycrew/Agent';
-import { Crew } from '@tinycrew/Crew';
+import { Crew, type CrewOptions } from '@tinycrew/Crew';
 import { InMemoryBackend, JSONFileBackend } from '@tinycrew/Memory';
 import { ModelRouter } from '@tinycrew/ModelRouter';
 import {
     type AgentConfig,
     AgentEvent,
+    type ConversationMessage,
     CrewEvent,
     TaskStatus,
 } from '@tinycrew/utils/types';
@@ -231,6 +232,118 @@ describe('executing queued tasks', () => {
         const next = await crew.executeTasksInParallel();
 
         expect(next.map((o) => o.task)).toEqual(['research b']);
+    });
+});
+
+describe('earlier results', () => {
+    const count = (text: string, part: string) => text.split(part).length - 1;
+
+    /** A crew whose n-th task is answered with `result(n)` */
+    function crewAnswering(
+        result: (n: number) => string,
+        options?: CrewOptions,
+        chatHistory?: ConversationMessage[],
+    ) {
+        let n = 0;
+        const { client, requests } = scriptedClient([
+            () => textResponse(result(++n)),
+        ]);
+        const crew = new Crew({ goal: 'g' }, client, chatHistory, options);
+        crew.addAgent(researcher(client));
+        const run = async (tasks: number) => {
+            for (let i = 1; i <= tasks; i++) crew.addTask(`research ${i}`);
+            await crew.executeAllTasks();
+        };
+        return { crew, requests, run };
+    }
+
+    it('reach a later task exactly once', async () => {
+        const { requests, run } = crewAnswering((n) => `<result ${n}>`);
+
+        await run(12);
+
+        const lastTask = inputText(requests[11]);
+        for (let n = 1; n <= 11; n++) {
+            expect(count(lastTask, `<result ${n}>`)).toBe(1);
+        }
+    });
+
+    it('reach the final response exactly once', async () => {
+        const { crew, requests, run } = crewAnswering((n) => `<result ${n}>`);
+        await run(3);
+
+        await crew.provideFinalResponse();
+        await crew.provideFinalResponse();
+
+        // The first final response is the fourth answer
+        for (let n = 1; n <= 4; n++) {
+            expect(count(inputText(requests[4]), `<result ${n}>`)).toBe(1);
+        }
+    });
+
+    it('stop growing at a limit', async () => {
+        const { requests, run } = crewAnswering(() => 'x'.repeat(10_000));
+
+        await run(30);
+
+        const sizes = requests.map((request) => inputText(request).length);
+        expect(Math.max(...sizes)).toBeLessThan(70_000);
+    });
+
+    it('are passed on in full when they are long', async () => {
+        const report = `${'x'.repeat(40_000)}<end of report>`;
+        const { requests, run } = crewAnswering(() => report);
+
+        await run(2);
+
+        expect(inputText(requests[1])).toContain(report);
+    });
+
+    it('can be limited further, or left out', async () => {
+        const short = crewAnswering(() => 'x'.repeat(10_000), {
+            maxContextTokens: 1000,
+        });
+        await short.run(3);
+        expect(inputText(short.requests[2]).length).toBeLessThan(5000);
+
+        const none = crewAnswering((n) => `<result ${n}>`, {
+            maxContextTokens: 0,
+        });
+        await none.run(2);
+        expect(inputText(none.requests[1])).not.toContain('result');
+        expect(inputText(none.requests[1])).not.toContain('Previous Task');
+    });
+
+    it('stay in the chat history, next to the conversation', async () => {
+        const { crew, requests, run } = crewAnswering(
+            (n) => `<result ${n}>`,
+            undefined,
+            [
+                { role: 'user', content: 'first question' },
+                { role: 'assistant', content: 'first answer' },
+            ],
+        );
+        await run(1);
+        crew.updateChatHistory({ role: 'user', content: 'second question' });
+        await run(1);
+
+        expect(crew.getChatHistory().map((m) => m.content)).toEqual([
+            'first question',
+            'first answer',
+            '<result 1>',
+            'second question',
+            '<result 2>',
+        ]);
+        expect(
+            requests[1].input
+                .slice(-4)
+                .map((message: any) => message.content[0].text),
+        ).toEqual([
+            'first question',
+            'first answer',
+            'second question',
+            'research 1',
+        ]);
     });
 });
 
