@@ -249,6 +249,13 @@ export interface Tool {
      */
     parallel?: boolean;
     validateInput?: (args: any) => boolean | Promise<boolean>;
+    /**
+     * What is wrong with arguments that validateInput() rejects. The model is
+     * told, so that it can correct its call.
+     */
+    explainInvalidInput?: (
+        args: any,
+    ) => string | undefined | Promise<string | undefined>;
     getCapabilities?: () => string[];
     annotateResult?: (result: any) => ToolResultMetadata;
 }

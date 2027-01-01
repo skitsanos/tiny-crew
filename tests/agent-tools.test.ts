@@ -448,3 +448,41 @@ describe('large tool outputs', () => {
         expect(sent).toStartWith(`${'😀'.repeat(25)}\n`);
     });
 });
+
+describe('arguments that a tool rejects', () => {
+    it.each([
+        ['without a reason', {}, 'Invalid arguments for tool T'],
+        [
+            'with the reason',
+            { explainInvalidInput: () => 'n is too big' },
+            'Invalid arguments for tool T: n is too big',
+        ],
+        [
+            'with a reason that takes time to find',
+            { explainInvalidInput: async () => 'n is taken' },
+            'Invalid arguments for tool T: n is taken',
+        ],
+        [
+            'when the tool finds no reason',
+            { explainInvalidInput: () => undefined },
+            'Invalid arguments for tool T',
+        ],
+    ])('are reported %s', async (_name, extra, error) => {
+        const { client, requests } = scriptedClient([
+            toolCallResponse([{ name: 'T' }]),
+            textResponse('ok'),
+        ]);
+        let used = false;
+        const use = async () => {
+            used = true;
+        };
+        const agent = new Agent({ name: 'A', goal: 'g' }, client, [
+            { ...makeTool('T', use), validateInput: () => false, ...extra },
+        ]);
+
+        await agent.performTask('go');
+
+        expect(JSON.parse(requests[1].input[0].output)).toEqual({ error });
+        expect(used).toBe(false);
+    });
+});

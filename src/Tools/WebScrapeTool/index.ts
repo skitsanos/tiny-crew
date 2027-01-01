@@ -21,6 +21,11 @@ interface WebScrapeArgs {
     userAgent: string;
 }
 
+const invalidRequest = (url: string, reason?: string) =>
+    new Error(
+        `Invalid scraping request for URL: ${url}${reason ? ` (${reason})` : ''}`,
+    );
+
 /**
  * WebScrapeTool for retrieving content from websites using the native fetch API.
  *
@@ -29,7 +34,7 @@ interface WebScrapeArgs {
  */
 export class WebScrapeTool implements Tool {
     public readonly name = 'WebScrape';
-    public readonly description =
+    public readonly description: string =
         'Scrape content from websites with various extraction options';
     public readonly parallel = true;
     private readonly logger: Logger;
@@ -58,6 +63,10 @@ export class WebScrapeTool implements Tool {
         // If allowedDomains is provided, only these domains are allowed
         // If null, all domains are allowed except those in blockedDomains
         this.allowedDomains = options.allowedDomains || null;
+        if (this.allowedDomains) {
+            this.description += `. ${this.describeAllowedDomains()}`;
+            this.schema.description = this.description;
+        }
         this.allowPrivateNetworks = options.allowPrivateNetworks ?? false;
         this.blockedDomains =
             options.blockedDomains ??
@@ -122,77 +131,64 @@ export class WebScrapeTool implements Tool {
         },
     };
 
-    /**
-     * Validates the URL is allowed and properly formatted
-     */
-    private validateUrl(url: string): boolean {
-        try {
-            const parsedUrl = new URL(url);
+    private describeAllowedDomains(): string {
+        return `Allowed domains, including their subdomains: ${this.allowedDomains?.join(', ') || 'none'}`;
+    }
 
-            // Check for blocked protocols
-            if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
-                this.logger.warn(`Blocked protocol: ${parsedUrl.protocol}`);
-                return false;
-            }
+    /** Why a URL may not be scraped, or undefined if it may */
+    private explainInvalidUrl(url: string): string | undefined {
+        if (!url) return 'The URL is missing';
 
-            // The URL parser has lowercased it and normalized IP addresses
-            const hostname = parsedUrl.hostname.replace(/\.$/, '');
+        const parsedUrl = URL.parse(url);
+        if (!parsedUrl) return `Not a valid URL: ${url}`;
 
-            if (!this.allowPrivateNetworks && isPrivateAddress(hostname)) {
-                this.logger.warn(`Private network address: ${hostname}`);
-                return false;
-            }
-
-            // Check for blocked domains
-            for (const blockedDomain of this.blockedDomains) {
-                if (
-                    hostname === blockedDomain ||
-                    hostname.endsWith(`.${blockedDomain}`)
-                ) {
-                    this.logger.warn(`Blocked domain: ${hostname}`);
-                    return false;
-                }
-            }
-
-            // If allowedDomains is set, check if the domain is allowed
-            if (this.allowedDomains !== null) {
-                const isAllowed = this.allowedDomains.some(
-                    (domain) =>
-                        hostname === domain || hostname.endsWith(`.${domain}`),
-                );
-
-                if (!isAllowed) {
-                    this.logger.warn(`Domain not in allowed list: ${hostname}`);
-                    return false;
-                }
-            }
-
-            return true;
-        } catch (error) {
-            this.logger.warn(`Invalid URL: ${error}`);
-            return false;
+        if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
+            return 'Only http and https URLs are allowed';
         }
+
+        // The URL parser has lowercased it and normalized IP addresses
+        const hostname = parsedUrl.hostname.replace(/\.$/, '');
+        const isIn = (domains: string[]) =>
+            domains.some(
+                (domain) =>
+                    hostname === domain || hostname.endsWith(`.${domain}`),
+            );
+
+        if (!this.allowPrivateNetworks && isPrivateAddress(hostname)) {
+            return `${hostname} is a private network address`;
+        }
+        if (isIn(this.blockedDomains)) {
+            return `${hostname} is a blocked domain`;
+        }
+        if (this.allowedDomains && !isIn(this.allowedDomains)) {
+            return `${hostname} is not an allowed domain. ${this.describeAllowedDomains()}`;
+        }
+        return undefined;
+    }
+
+    /**
+     * Says why validateInput() rejects arguments
+     */
+    public explainInvalidInput({
+        url,
+        type,
+    }: WebScrapeArgs): string | undefined {
+        const reason = this.explainInvalidUrl(url);
+        if (reason) return reason;
+
+        if (type && !SCRAPE_TYPES.includes(type)) {
+            return `Unknown type: ${type}. Use one of: ${SCRAPE_TYPES.join(', ')}`;
+        }
+        return undefined;
     }
 
     /**
      * Validates all input arguments
      */
     public validateInput(args: WebScrapeArgs): boolean {
-        if (!args.url) {
-            this.logger.warn('URL not provided');
-            return false;
-        }
-
-        if (!this.validateUrl(args.url)) {
-            return false;
-        }
-
-        if (args.type && !SCRAPE_TYPES.includes(args.type)) {
-            this.logger.warn(`Invalid type: ${args.type}`);
-            return false;
-        }
-
-        return true;
+        const reason = this.explainInvalidInput(args);
+        if (reason) this.logger.warn(reason);
+        return !reason;
     }
 
     /**
@@ -246,9 +242,8 @@ export class WebScrapeTool implements Tool {
     ): Promise<{ response: Response; finalUrl: string }> {
         let url = startUrl;
         for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-            if (!this.validateUrl(url)) {
-                throw new Error(`Invalid scraping request for URL: ${url}`);
-            }
+            const reason = this.explainInvalidUrl(url);
+            if (reason) throw invalidRequest(url, reason);
             if (!this.allowPrivateNetworks) {
                 await assertPublicHost(new URL(url).hostname);
             }
@@ -308,17 +303,16 @@ export class WebScrapeTool implements Tool {
         this.logger.debug(`Scraping URL: ${url}`);
         const timeoutMs = timeout > 0 ? timeout : this.defaultTimeout;
 
-        if (
-            !this.validateInput({
-                url,
-                selector,
-                type,
-                parseDom,
-                timeout: timeoutMs,
-                userAgent,
-            })
-        ) {
-            throw new Error(`Invalid scraping request for URL: ${url}`);
+        const args = {
+            url,
+            selector,
+            type,
+            parseDom,
+            timeout: timeoutMs,
+            userAgent,
+        };
+        if (!this.validateInput(args)) {
+            throw invalidRequest(url, this.explainInvalidInput(args));
         }
 
         const parse = await createParser({

@@ -15,6 +15,7 @@ interface Tool {
 
     // Optional
     validateInput?(args: any): boolean | Promise<boolean>;
+    explainInvalidInput?(args: any): string | undefined | Promise<string | undefined>;
     getCapabilities?(): string[];
     parallel?: boolean;
 }
@@ -218,6 +219,8 @@ const scraper = new WebScrapeTool({
 });
 ```
 
+Subdomains are included. The model is told which domains are allowed, and why a URL is rejected.
+
 Pages are decoded with the character encoding they declare, or as UTF-8.
 
 Addresses on this machine and its private networks are blocked, also when a page redirects to them. Set `allowPrivateNetworks: true` to scrape internal sites, but only if you control the URLs.
@@ -289,6 +292,17 @@ public validateInput(args: any): boolean {
     }
 
     return true;
+}
+```
+
+The model is only told that its arguments are invalid. Add `explainInvalidInput` to tell it why, so that it can correct its call:
+
+```typescript
+public explainInvalidInput(args: any): string | undefined {
+    const ext = path.extname(args.filename ?? '');
+    if (!this.allowedExtensions.includes(ext)) {
+        return `Use one of these extensions: ${this.allowedExtensions.join(', ')}`;
+    }
 }
 ```
 
