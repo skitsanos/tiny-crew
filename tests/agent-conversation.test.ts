@@ -40,7 +40,7 @@ describe('Agent Conversation History', () => {
             {
                 name: 'TestAgent',
                 goal: 'Help with testing',
-                model: process.env.DEFAULT_MODEL || 'gpt-4o-mini',
+                model: process.env.DEFAULT_MODEL || 'gpt-6-luna',
                 maxHistoryMessages: 10,
             },
             mockClient,

@@ -15,15 +15,15 @@ Multi-model routing lets you optimize for both cost and quality.
 
 | Purpose | Description | Recommended Model |
 |---------|-------------|-------------------|
-| `agent_selection` | Selecting which agent handles a task | `gpt-4o-mini` |
-| `task_execution` | Agent task execution | `gpt-4o` |
-| `tool_synthesis` | Synthesizing tool outputs into responses | `gpt-4o` |
-| `final_response` | Crew's final response generation | `gpt-4o` |
-| `goal_achievement` | Crew goal summary | `gpt-4o` |
-| `reflection` | Agent self-reflection | `gpt-4o-mini` |
-| `summarization` | Text summarization tasks | `gpt-4o-mini` |
-| `translation` | Text translation tasks | `gpt-4o-mini` |
-| `planning` | Task planning | `gpt-4o` |
+| `agent_selection` | Selecting which agent handles a task | `gpt-6-luna` |
+| `task_execution` | Agent task execution | `gpt-6.2-sol` |
+| `tool_synthesis` | Synthesizing tool outputs into responses | `gpt-6.2-sol` |
+| `final_response` | Crew's final response generation | `gpt-6.2-sol` |
+| `goal_achievement` | Crew goal summary | `gpt-6.2-sol` |
+| `reflection` | Agent self-reflection | `gpt-6-luna` |
+| `summarization` | Text summarization tasks | `gpt-6-luna` |
+| `translation` | Text translation tasks | `gpt-6-luna` |
+| `planning` | Task planning | `gpt-6.2-sol` |
 
 ## Configuration Methods
 
@@ -33,16 +33,16 @@ Set environment variables for automatic configuration:
 
 ```bash
 # .env file
-DEFAULT_MODEL=gpt-4o                    # Fallback for all purposes
-MODEL_AGENT_SELECTION=gpt-4o-mini       # Cheap model for agent selection
-MODEL_TASK_EXECUTION=gpt-4o             # Capable model for task work
-MODEL_TOOL_SYNTHESIS=gpt-4o             # Synthesizing tool outputs
-MODEL_FINAL_RESPONSE=gpt-4o             # Crew final response
-MODEL_GOAL_ACHIEVEMENT=gpt-4o           # Crew goal summary
-MODEL_REFLECTION=gpt-4o-mini            # Cheap model for reflection
-MODEL_SUMMARIZATION=gpt-4o-mini         # Summarization tasks
-MODEL_TRANSLATION=gpt-4o-mini           # Translation tasks
-MODEL_PLANNING=gpt-4o                   # Task planning
+DEFAULT_MODEL=gpt-6.2-sol               # Fallback for all purposes
+MODEL_AGENT_SELECTION=gpt-6-luna        # Cheap model for agent selection
+MODEL_TASK_EXECUTION=gpt-6.2-sol        # Capable model for task work
+MODEL_TOOL_SYNTHESIS=gpt-6.2-sol        # Synthesizing tool outputs
+MODEL_FINAL_RESPONSE=gpt-6.2-sol        # Crew final response
+MODEL_GOAL_ACHIEVEMENT=gpt-6.2-sol      # Crew goal summary
+MODEL_REFLECTION=gpt-6-luna             # Cheap model for reflection
+MODEL_SUMMARIZATION=gpt-6-luna          # Summarization tasks
+MODEL_TRANSLATION=gpt-6-luna            # Translation tasks
+MODEL_PLANNING=gpt-6.2-sol              # Task planning
 ```
 
 TinyCrew automatically loads these when creating a Crew:
@@ -60,11 +60,11 @@ For more control, create a `ModelRouter` explicitly:
 import { Crew, ModelRouter } from 'tiny-crew';
 
 const router = new ModelRouter({
-    defaultModel: 'gpt-4o',
+    defaultModel: 'gpt-6.2-sol',
     models: {
-        agent_selection: 'gpt-4o-mini',
-        reflection: 'gpt-4o-mini',
-        task_execution: 'gpt-4o'
+        agent_selection: 'gpt-6-luna',
+        reflection: 'gpt-6-luna',
+        task_execution: 'gpt-6.2-sol'
     }
 });
 
@@ -84,14 +84,14 @@ Individual agents can specify a `preferredModel` that overrides the router:
 const cheapAgent = new Agent({
     name: 'Summarizer',
     goal: 'Summarize content quickly',
-    preferredModel: 'gpt-4o-mini',  // Always uses mini for task execution
+    preferredModel: 'gpt-6-luna',  // Always uses Luna for task execution
     capabilities: ['summarization']
 }, openai);
 
 const powerAgent = new Agent({
     name: 'Analyst',
     goal: 'Deep analysis requiring strong reasoning',
-    preferredModel: 'gpt-4o',  // Uses more capable model
+    preferredModel: 'gpt-6.2-sol',  // Uses more capable model
     capabilities: ['analysis', 'reasoning']
 }, openai);
 
@@ -109,17 +109,17 @@ When determining which model to use for an operation:
 2. **ModelRouter's purpose-specific model** (if configured)
 3. **Agent's model**
 4. **ModelRouter's defaultModel**: the crew's `model`, then `DEFAULT_MODEL`, unless you pass your own router
-5. **Hardcoded fallback**: `gpt-4o-mini`
+5. **Hardcoded fallback**: `gpt-6-luna`
 
 ## Default Model Fallback
 
-When no environment variables are set and no explicit configuration is provided, TinyCrew uses `gpt-4o-mini` as the hardcoded fallback. This ensures the system works out of the box without configuration.
+When no environment variables are set and no explicit configuration is provided, TinyCrew uses `gpt-6-luna` as the hardcoded fallback. This ensures the system works out of the box without configuration.
 
 **Complete fallback chain:**
 1. Purpose-specific env var (e.g., `MODEL_TASK_EXECUTION`)
 2. The `model` of the agent or crew
 3. `DEFAULT_MODEL` env var
-4. Hardcoded fallback: `gpt-4o-mini`
+4. Hardcoded fallback: `gpt-6-luna`
 
 ## Model Name Validation
 
@@ -135,11 +135,11 @@ warning:
 
 ```typescript
 const router = new ModelRouter({
-    defaultModel: 'gpt-5-mini',
-    allowedModels: ['gpt-5-mini', 'gpt-5-nano'],
+    defaultModel: 'gpt-6-luna',
+    allowedModels: ['gpt-6-luna', 'gpt-6.1-terra'],
 });
 // Console (if a model outside the list is configured):
-// [ModelRouter] Model "gpt-5" for <purpose> is not in allowed list
+// [ModelRouter] Model "gpt-6.3-astra" for <purpose> is not in allowed list
 ```
 
 ### Using an Allowlist
@@ -148,8 +148,8 @@ For strict validation:
 
 ```typescript
 const router = new ModelRouter({
-    defaultModel: 'gpt-4o',
-    allowedModels: ['gpt-4o', 'gpt-4o-mini', 'gpt-3.5-turbo']
+    defaultModel: 'gpt-6.2-sol',
+    allowedModels: ['gpt-6.2-sol', 'gpt-6-luna', 'gpt-6.1-terra']
 });
 // Warns if any configured model is not in the allowlist
 ```
@@ -159,22 +159,22 @@ const router = new ModelRouter({
 A typical cost-optimized configuration:
 
 ```bash
-# Use mini for routine, deterministic tasks
-MODEL_AGENT_SELECTION=gpt-4o-mini
-MODEL_REFLECTION=gpt-4o-mini
-MODEL_SUMMARIZATION=gpt-4o-mini
+# Use Luna for routine, deterministic tasks
+MODEL_AGENT_SELECTION=gpt-6-luna
+MODEL_REFLECTION=gpt-6-luna
+MODEL_SUMMARIZATION=gpt-6-luna
 
 # Use capable model for complex reasoning
-MODEL_TASK_EXECUTION=gpt-4o
-MODEL_FINAL_RESPONSE=gpt-4o
-MODEL_GOAL_ACHIEVEMENT=gpt-4o
-MODEL_PLANNING=gpt-4o
+MODEL_TASK_EXECUTION=gpt-6.2-sol
+MODEL_FINAL_RESPONSE=gpt-6.2-sol
+MODEL_GOAL_ACHIEVEMENT=gpt-6.2-sol
+MODEL_PLANNING=gpt-6.2-sol
 
 # Fallback
-DEFAULT_MODEL=gpt-4o
+DEFAULT_MODEL=gpt-6.2-sol
 ```
 
-**Expected savings:** 50-70% reduction on routine operations while maintaining quality for complex tasks.
+**Expected savings:** at OpenAI's list prices of January 2027, `gpt-6-luna` costs 95% less per token than `gpt-6.2-sol`.
 
 ### Cost Breakdown Example
 
@@ -182,10 +182,10 @@ For a typical workflow with 10 tasks:
 
 | Operation | Count | Without Routing | With Routing |
 |-----------|-------|-----------------|--------------|
-| Agent Selection | 10 | gpt-4o | gpt-4o-mini |
-| Task Execution | 10 | gpt-4o | gpt-4o |
-| Reflection | 10 | gpt-4o | gpt-4o-mini |
-| Final Response | 1 | gpt-4o | gpt-4o |
+| Agent Selection | 10 | gpt-6.2-sol | gpt-6-luna |
+| Task Execution | 10 | gpt-6.2-sol | gpt-6.2-sol |
+| Reflection | 10 | gpt-6.2-sol | gpt-6-luna |
+| Final Response | 1 | gpt-6.2-sol | gpt-6.2-sol |
 
 With routing, you use the cheaper model for 20 of 31 LLM calls.
 

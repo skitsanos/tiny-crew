@@ -12,6 +12,7 @@ import type {
 
 import type { ModelRouter } from '../ModelRouter';
 import { toError } from '../utils/errors';
+import { FALLBACK_MODEL } from '../utils/fallbackModel';
 import Logger from '../utils/logger';
 import {
     assertResponseSucceeded,
@@ -125,7 +126,7 @@ export class Agent extends EventEmitter {
         this.maxToolRounds = config.maxToolRounds ?? DEFAULT_MAX_TOOL_ROUNDS;
         this.responseSchema = config.responseSchema;
         this.llmConfig = {
-            model: config.model || process.env.DEFAULT_MODEL || 'gpt-4o-mini',
+            model: config.model || process.env.DEFAULT_MODEL || FALLBACK_MODEL,
             temperature: config.temperature, // undefined if not set - let model use its default
             maxTokens: config.maxTokens, // undefined if not set - let model use its default
             reasoningEffort: config.reasoningEffort, // undefined = model default

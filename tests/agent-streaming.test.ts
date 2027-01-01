@@ -72,7 +72,7 @@ describe('Agent Streaming', () => {
                 {
                     name: 'StreamAgent',
                     goal: 'Test streaming',
-                    model: process.env.DEFAULT_MODEL || 'gpt-4o-mini',
+                    model: process.env.DEFAULT_MODEL || 'gpt-6-luna',
                 },
                 mockStreamClient,
             );

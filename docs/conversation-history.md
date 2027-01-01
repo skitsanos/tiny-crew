@@ -18,7 +18,7 @@ const agent = new Agent(
         autoManageHistory: true,      // Auto-manage history in chat() (default: true)
         enableSummarization: true,    // Enable automatic summarization (default: false)
         summarizationThreshold: 3000, // Token threshold to trigger summarization
-        summarizationModel: 'gpt-4o-mini' // Optional: model for summarization
+        summarizationModel: 'gpt-6-luna' // Optional: model for summarization
     },
     new OpenAI()
 );
@@ -163,7 +163,7 @@ const agent = new Agent({
     maxHistoryMessages: 50,
     enableSummarization: true,        // Enable the feature
     summarizationThreshold: 3000,     // Trigger when ~3000 tokens
-    summarizationModel: 'gpt-4o-mini' // Use a fast model for summaries
+    summarizationModel: 'gpt-6-luna' // Use a fast model for summaries
 }, new OpenAI());
 ```
 
@@ -231,7 +231,7 @@ agent.on(AgentEvent.HISTORY_SUMMARIZED, (data) => {
 
 ### Best Practices for Summarization
 
-1. **Use a fast model**: Set `summarizationModel` to a cheaper model like `gpt-4o-mini`
+1. **Use a fast model**: Set `summarizationModel` to a cheaper model like `gpt-6-luna`
 2. **Tune the threshold**: Adjust `summarizationThreshold` based on your context window needs
 3. **Monitor token usage**: Use `estimateHistoryTokens()` to track context size
 4. **Persist summaries**: Save `getConversationSummary()` for session restoration

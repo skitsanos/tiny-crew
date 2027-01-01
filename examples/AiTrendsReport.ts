@@ -30,7 +30,7 @@ async function main() {
     }
 
     const openai = new OpenAI({ apiKey });
-    const baseModel = process.env.DEFAULT_MODEL || 'gpt-4o-mini';
+    const baseModel = process.env.DEFAULT_MODEL || 'gpt-6-luna';
 
     // Initialize tools
     const fileWriteTool = new FileWriteTool({
@@ -53,7 +53,6 @@ async function main() {
         {
             goal: 'Develop and present a comprehensive overview of recent AI advancements and their implications. Use all available tools to achieve this goal.',
             model: baseModel,
-            temperature: 0.7,
             metadata: {
                 projectName: 'AI Trends Analysis',
                 version: '1.0.0',
@@ -88,7 +87,6 @@ async function main() {
             expectedOutput: 'Bullet points or short paragraphs',
             model: baseModel,
             capabilities: ['research', 'summarization', 'analysis'],
-            temperature: 0.7,
         },
         openai,
     );
@@ -101,7 +99,6 @@ async function main() {
                 'Confirmation that the code snippet was saved to a file',
             model: baseModel,
             capabilities: ['coding', 'file_management', 'documentation'],
-            temperature: 0.2,
             systemPrompt: dedent`
             You are Bob, an AI developer assistant focused on writing clean, efficient code.
             You always provide well-commented code with proper error handling.
@@ -123,7 +120,6 @@ async function main() {
                 'summarization',
                 'file_management',
             ],
-            temperature: 0.5,
         },
         openai,
         [fileWriteTool],

@@ -188,7 +188,7 @@ import { TextPromptTool } from 'tiny-crew/Tools/TextPromptTool';
 const translator = new TextPromptTool({
     name: 'Translator',
     description: 'Translate text between languages',
-    model: 'gpt-4o-mini',
+    model: 'gpt-6-luna',
     promptTemplate: 'Translate the following text from {source_lang|English} to {target_lang}:\n\n{text}'
 }, openai);
 

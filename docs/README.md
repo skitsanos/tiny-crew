@@ -99,8 +99,9 @@ interface AgentConfig {
     name: string;                    // Agent name
     goal: string;                    // Agent's purpose
     model?: string;                  // LLM model (default: the crew's, or DEFAULT_MODEL)
-    temperature?: number;            // Response randomness
+    temperature?: number;            // Response randomness, rejected by reasoning models
     maxTokens?: number;              // Max response tokens
+    reasoningEffort?: ReasoningEffort; // 'none' to 'xhigh', depending on the model
     maxHistoryMessages?: number;     // History limit (default: 50)
     autoManageHistory?: boolean;     // Auto-manage in chat() (default: true)
     enableSummarization?: boolean;   // Enable auto-summarization (default: false)

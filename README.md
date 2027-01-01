@@ -30,7 +30,7 @@ Create a `.env` file:
 
 ```bash
 OPENAI_API_KEY=your_api_key_here
-DEFAULT_MODEL=gpt-4o
+DEFAULT_MODEL=gpt-6-luna
 ```
 
 ### Basic Example

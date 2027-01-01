@@ -174,13 +174,15 @@ const data = validation.data; // Type-safe data
 
 ### Temperature
 
-Lower temperature produces more consistent structured output:
+Structured output follows your schema at any temperature. GPT-6 models reject the option while they reason. To use it, turn reasoning off, which `gpt-6-luna` and `gpt-6.1-terra` support:
 
 ```typescript
 const agent = new Agent({
     name: 'Extractor',
     goal: 'Extract structured data',
-    temperature: 0.1,  // Low temperature for consistency
+    model: 'gpt-6-luna',
+    reasoningEffort: 'none',
+    temperature: 0.1,  // Low temperature for consistent values
     responseSchema: {
         schema: MySchema,
         name: 'data'
@@ -196,7 +198,7 @@ More capable models handle complex schemas better:
 const agent = new Agent({
     name: 'ComplexExtractor',
     goal: 'Extract complex nested data',
-    model: 'gpt-4o',  // Use more capable model for complex schemas
+    model: 'gpt-6.2-sol',  // Use more capable model for complex schemas
     responseSchema: {
         schema: ComplexNestedSchema,
         name: 'complex_data'

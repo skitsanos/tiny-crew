@@ -11,7 +11,7 @@ const logger = new Logger('FileWriteExample', { level: 'DEBUG' });
 const openai = new OpenAI();
 
 // Define the base model
-const BASE_MODEL = 'gpt-4o-mini';
+const BASE_MODEL = 'gpt-6-luna';
 
 const chatHistory: ConversationMessage[] = [
     {
@@ -38,7 +38,6 @@ const writer = new Agent(
         goal: 'Create comprehensive articles on AI-assisted warfare technologies, systems, and applications',
         expectedOutput: 'A detailed technical report saved to a file',
         model: BASE_MODEL,
-        temperature: 1.2,
         maxTokens: 4096,
     },
     openai,

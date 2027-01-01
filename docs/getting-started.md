@@ -32,7 +32,7 @@ Create a `.env` file in the root directory:
 
 ```bash
 OPENAI_API_KEY=your_api_key_here
-DEFAULT_MODEL=gpt-4o
+DEFAULT_MODEL=gpt-6-luna
 LOG_LEVEL=INFO
 LOG_DUAL_OUTPUT=false
 LOG_JSON_STREAM=stdout
